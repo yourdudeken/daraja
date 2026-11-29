@@ -4,6 +4,8 @@ import logging
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode
 from weakref import WeakValueDictionary
@@ -183,11 +185,35 @@ class _RetryableResponseError(Exception):
 
 _APPROVED_RETRY_OPERATION = "B2C"
 _RETRY_ORIGINATOR_FIELD = "OriginatorConversationID"
+_B2C_PATH = ENDPOINTS["B2C"]
+_DEFAULT_RETRY_AFTER_SECONDS = 60
+
+
+def _is_b2c_url(url: str) -> bool:
+    return url == _B2C_PATH or url.endswith(_B2C_PATH)
+
+
+def _parse_retry_after_seconds(value: str | None) -> int:
+    raw = (value or "").strip()
+    if not raw:
+        return _DEFAULT_RETRY_AFTER_SECONDS
+    try:
+        seconds = int(raw)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(raw)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            seconds = int((when - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return _DEFAULT_RETRY_AFTER_SECONDS
+    return max(0, seconds)
 
 
 def _effective_max_retries(
     config: MpesaConfig,
     method: str,
+    url: str,
     operation_name: str | None,
     json_data: dict[str, Any] | list[Any] | None,
 ) -> int:
@@ -201,6 +227,10 @@ def _effective_max_retries(
     if method.upper() != "POST":
         return configured
     if not config.retry_money_moving_posts:
+        return 0
+    # The operation label is supplied by the typed service layer; the endpoint
+    # is the authority. A mislabeled non-B2C POST stays single-attempt.
+    if not _is_b2c_url(url):
         return 0
     if operation_name not in config.retry_allowlist.operations:
         return 0
@@ -471,7 +501,7 @@ class Mpesa:
     ) -> dict[str, Any]:
         idempotency_store = self._idempotency_store
         max_retries = _effective_max_retries(
-            self._config, method, operation_name, json_data
+            self._config, method, url, operation_name, json_data
         )
 
         self._rate_limiter.acquire(url)
@@ -501,7 +531,7 @@ class Mpesa:
                 )
 
             if response.status_code == 429:
-                retry_after = int(response.headers.get("Retry-After", "60"))
+                retry_after = _parse_retry_after_seconds(response.headers.get("Retry-After"))
                 raise _RetryableResponseError(429, response, retry_after)
 
             if response.status_code in RETRYABLE_STATUS_CODES:
@@ -593,7 +623,10 @@ class Mpesa:
                         ) from exc
 
                     if exc.retry_after is not None:
-                        delay = float(exc.retry_after)
+                        delay = min(
+                            float(exc.retry_after),
+                            self._config.retry_config.max_delay_ms / 1000,
+                        )
                     else:
                         delay = calculate_backoff(
                             attempt,

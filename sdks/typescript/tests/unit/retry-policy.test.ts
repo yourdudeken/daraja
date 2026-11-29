@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import nock from "nock";
+import type { AxiosRequestConfig } from "axios";
 import { MpesaApiClient } from "../../src/client/client.js";
 import { MpesaAPIError, ValidationError } from "../../src/errors/index.js";
 import { CircuitBreaker } from "../../src/utils/circuit-breaker.js";
@@ -190,6 +191,40 @@ describe("Retry policy", () => {
     expect(headers).toHaveLength(3);
     for (const sent of headers) {
       expect(headerOf(sent, FORBIDDEN_WIRE_HEADER)).toBeUndefined();
+    }
+  });
+
+  it("strips nested and whitespace-variant headers before Axios flattens them", async () => {
+    mockAuth("b2c-nested-token");
+    const headers: Array<Record<string, unknown>> = [];
+    nock(BASE)
+      .post(B2C_PATH)
+      .times(ALLOWED)
+      .reply(function () {
+        headers.push(this.req.headers as Record<string, unknown>);
+        return [500, { errorMessage: "boom" }];
+      });
+
+    const client = createClient(optIn());
+    await expect(
+      client.request(
+        {
+          method: "POST",
+          url: B2C_PATH,
+          data: { OriginatorConversationID: ORIGINATOR, Amount: 1 },
+          headers: {
+            common: { [FORBIDDEN_WIRE_HEADER]: "nested-key", "X-Custom": "kept" },
+            [` ${FORBIDDEN_WIRE_HEADER} `]: "spaced-key",
+          } as AxiosRequestConfig["headers"],
+        },
+        "B2C",
+      ),
+    ).rejects.toThrow(MpesaAPIError);
+
+    expect(headers).toHaveLength(3);
+    for (const sent of headers) {
+      expect(headerOf(sent, FORBIDDEN_WIRE_HEADER)).toBeUndefined();
+      expect(headerOf(sent, "X-Custom")).toBe("kept");
     }
   });
 

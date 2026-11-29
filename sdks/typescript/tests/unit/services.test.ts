@@ -177,6 +177,7 @@ describe("B2CService", () => {
         OriginatorConversationID: " merchant-generated-id ",
         QueueTimeOutURL: " https://example.com/queue ",
       }),
+      "B2C",
     );
   });
 
@@ -198,6 +199,7 @@ describe("B2CService", () => {
     expect(client.post).toHaveBeenCalledWith(
       "/endpoint/B2C",
       expect.objectContaining({ CommandID: "BusinessPayment" }),
+      "B2C",
     );
   });
 

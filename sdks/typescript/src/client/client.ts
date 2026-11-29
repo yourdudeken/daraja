@@ -1,6 +1,11 @@
 import http from "node:http";
 import https from "node:https";
-import axios, { type AxiosInstance, type AxiosRequestConfig } from "axios";
+import axios, {
+  AxiosHeaders,
+  type AxiosInstance,
+  type AxiosRequestConfig,
+  type AxiosResponse,
+} from "axios";
 import { getBaseUrl, getEndpoints, READ_STYLE_ENDPOINTS, SANDBOX_ENDPOINTS } from "../environment.js";
 import { generateSecurityCredential, getCertificate } from "../utils/index.js";
 import type { MpesaConfig, ResolvedConfig, Logger, LoggingHook, AccessTokenResponse, TokenCache, Tracer, ConnectionPoolConfig, RetryAllowlistConfig } from "../types/index.js";
@@ -40,10 +45,7 @@ function resolveRetryAllowlist(config: MpesaConfig): RetryAllowlistConfig {
       `B2C is the only operation eligible for money-POST retry opt-in; unsupported operations: ${unsupported.join(", ")}`,
     );
   }
-  return {
-    retryMoneyMovingPosts: config.retryMoneyMovingPosts ?? false,
-    operations: [...operations],
-  };
+  return { operations: [...operations] };
 }
 
 function isB2cUrl(url: string | undefined): boolean {
@@ -86,7 +88,11 @@ function effectiveMaxRetries(
   }
   if (!config.retryMoneyMovingPosts) return 0;
 
-  const operation = operationName ?? (isB2cUrl(url) ? APPROVED_RETRY_OPERATION : undefined);
+  // The operation label is telemetry supplied by the caller; only the endpoint
+  // decides whether a POST is the approved B2C operation. A mislabeled non-B2C
+  // POST therefore stays single-attempt rather than inheriting the opt-in.
+  if (!isB2cUrl(url)) return 0;
+  const operation = operationName ?? APPROVED_RETRY_OPERATION;
   if (
     operation !== APPROVED_RETRY_OPERATION ||
     !config.retryAllowlist.operations.includes(operation)
@@ -103,10 +109,29 @@ function effectiveMaxRetries(
   return configured;
 }
 
-function withoutForbiddenWireHeader(headers: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(headers).filter(([name]) => name.toLowerCase() !== FORBIDDEN_WIRE_HEADER),
-  );
+/**
+ * Remove the forbidden header at every nesting level. Axios flattens `common`
+ * and method-specific header buckets after config merge, so a top-level filter
+ * would let a nested caller-supplied value reach the wire. Whitespace and case
+ * variants are normalized before comparison because header names are
+ * case-insensitive and trimmed by the HTTP layer.
+ */
+function withoutForbiddenWireHeader(headers: unknown): Record<string, unknown> {
+  const source =
+    headers instanceof AxiosHeaders
+      ? (headers.toJSON() as Record<string, unknown>)
+      : headers && typeof headers === "object" && !Array.isArray(headers)
+        ? (headers as Record<string, unknown>)
+        : {};
+  const result: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (name.trim().toLowerCase() === FORBIDDEN_WIRE_HEADER) continue;
+    result[name] =
+      value instanceof AxiosHeaders || (value && typeof value === "object" && !Array.isArray(value))
+        ? withoutForbiddenWireHeader(value)
+        : value;
+  }
+  return result;
 }
 
 /**
@@ -346,13 +371,32 @@ export class MpesaApiClient {
 
     this.logger.debug("Fetching new access token");
 
-    const response = await this.client.get<AccessTokenResponse>("/oauth/v1/generate", {
-      params: { grant_type: "client_credentials" },
-      auth: {
-        username: this.config.consumerKey,
-        password: this.config.consumerSecret,
-      },
-    });
+    // The OAuth GET is replayable but is not a business attempt: keep the
+    // previous interceptor's retry behavior without nesting breaker calls
+    // inside the breaker observation that wraps the enclosing business call.
+    const maxRetries = Math.max(0, Math.trunc(this.config.retryConfig.maxRetries));
+    let response: AxiosResponse<AccessTokenResponse> | null = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      try {
+        response = await this.client.get<AccessTokenResponse>("/oauth/v1/generate", {
+          params: { grant_type: "client_credentials" },
+          auth: {
+            username: this.config.consumerKey,
+            password: this.config.consumerSecret,
+          },
+        });
+        break;
+      } catch (error) {
+        if (attempt >= maxRetries || !isRetryableFailure(error)) throw error;
+        const backoff = retryDelayMs(error, attempt, this.config.retryConfig);
+        this.logger.warn("Retrying token request", {
+          attempt: attempt + 1,
+          maxRetries,
+        });
+        if (backoff > 0) await delay(backoff);
+      }
+    }
+    if (response === null) throw new Error("Token request failed after retries.");
 
     const data = response.data;
 
@@ -475,13 +519,13 @@ export class MpesaApiClient {
           const data = await this.circuitBreaker.call<T>(async () => {
             const token = await this.getAccessToken();
             const headers = withoutForbiddenWireHeader({
-              ...(config.headers as Record<string, string>),
+              ...(config.headers as Record<string, unknown>),
               Authorization: `Bearer ${token}`,
             });
 
             const mergedConfig: AxiosRequestConfig = {
               ...config,
-              headers,
+              headers: headers as AxiosRequestConfig["headers"],
             };
 
             this.logger.debug("Sending request", {

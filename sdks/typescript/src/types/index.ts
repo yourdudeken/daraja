@@ -95,7 +95,6 @@ export interface RetryConfig {
  * retries are keyed by the merchant-generated `OriginatorConversationID`.
  */
 export interface RetryAllowlistConfig {
-  retryMoneyMovingPosts: boolean;
   operations: readonly string[];
 }
 

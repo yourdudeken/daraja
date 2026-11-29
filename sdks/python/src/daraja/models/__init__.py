@@ -47,15 +47,14 @@ class ConnectionPoolConfig(BaseModel):
 
 
 class RetryAllowlistConfig(BaseModel):
-    """Explicit retry opt-in.
+    """Explicit retry allowlist.
 
-    `retry_money_moving_posts` gates the whole opt-in and defaults to disabled.
-    `operations` is deliberately narrow: B2C is the only currently approved
-    operation, and its retries are keyed by the merchant-generated
-    `OriginatorConversationID` of each request.
+    The top-level `MpesaConfig.retry_money_moving_posts` flag gates the opt-in and
+    defaults to disabled. `operations` is deliberately narrow: B2C is the only
+    currently approved operation, and its retries are keyed by the
+    merchant-generated `OriginatorConversationID` of each request.
     """
 
-    retry_money_moving_posts: bool = False
     operations: frozenset[str] = Field(default_factory=lambda: frozenset({"B2C"}))
 
     @field_validator("operations")

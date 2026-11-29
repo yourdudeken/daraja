@@ -272,7 +272,6 @@ class RetryConfig(BaseModel):
     max_delay_ms: int = 30000
 
 class RetryAllowlistConfig(BaseModel):
-    retry_money_moving_posts: bool = False
     operations: frozenset[str] = frozenset({"B2C"})
 
 class ConnectionPoolConfig(BaseModel):

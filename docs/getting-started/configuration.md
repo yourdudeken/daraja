@@ -54,14 +54,18 @@ backoff envelope. These values are applied by every SDK (`base_delay_ms` /
   `retryMoneyMovingPosts=true` (TypeScript) and keep `operations=["B2C"]`. The
   caller must supply a non-empty, merchant-generated `OriginatorConversationID`;
   a missing or blank value fails before any HTTP request. Opt-in retries reuse
-  that identifier verbatim. Account Balance, Tax Remittance, STK, reversal and
+  that identifier verbatim. The endpoint path, not a caller-supplied operation
+  label, decides eligibility: Account Balance, Tax Remittance, STK, reversal and
   every other operation remain single-attempt for `POST` under this program.
   The M-PESA-generated Account Balance originator is never a merchant dedupe key.
 - **Failure policy:** Permitted retries cover the transient statuses above plus
   connection/timeout failures. HTTP `429` uses `Retry-After` as client HTTP
-  behavior only, not a Daraja dedupe contract. Canceled requests and
-  non-transient `4xx` responses are not retried. Each attempt is recorded as a
-  separate circuit-breaker call, and retry counts/reasons are logged.
+  behavior only, not a Daraja dedupe contract; malformed values fall back to
+  configured backoff and server-supplied delays are capped by `max_delay_ms`
+  / `maxDelayMs`. Canceled requests and non-transient `4xx` responses are not
+  retried. Each business attempt is recorded as a separate circuit-breaker call,
+  and retry counts/reasons are logged. Internal OAuth token fetches keep their
+  own bounded replayable GET retries outside that business breaker count.
 
 ### Idempotency keys
 

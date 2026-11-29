@@ -61,12 +61,34 @@ export function isRetryableFailure(error: unknown): boolean {
   return typeof code === "string" ? RETRYABLE_ERROR_CODES.has(code) : false;
 }
 
-/** Backoff for a retryable failure; HTTP 429 uses Retry-After as client behavior. */
+function retryAfterSeconds(error: unknown): number | undefined {
+  if (!(error instanceof RateLimitError) || error.retryAfter === undefined) return undefined;
+  if (!Number.isFinite(error.retryAfter)) return undefined;
+  return Math.max(0, Math.trunc(error.retryAfter));
+}
+
+/**
+ * Backoff for a retryable failure. HTTP 429 uses Retry-After as client behavior
+ * only; malformed values fall back to configured backoff, and server-supplied
+ * delays are capped by maxDelayMs so a hostile header cannot block a caller.
+ */
 export function retryDelayMs(error: unknown, attempt: number, config: RetryConfig): number {
-  if (error instanceof RateLimitError && error.retryAfter !== undefined) {
-    return error.retryAfter * 1000;
+  const retryAfter = retryAfterSeconds(error);
+  if (retryAfter !== undefined) {
+    return Math.min(retryAfter * 1000, Math.max(0, config.maxDelayMs));
   }
   return calculateBackoff(attempt, config.baseDelayMs, config.maxDelayMs);
+}
+
+function parseRetryAfterHeader(value: unknown): number {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const text = typeof raw === "string" ? raw.trim() : String(raw ?? "").trim();
+  if (!text) return 60;
+  const seconds = Number(text);
+  if (Number.isFinite(seconds)) return Math.max(0, Math.trunc(seconds));
+  const date = Date.parse(text);
+  if (!Number.isNaN(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+  return 60;
 }
 
 export function mapAxiosError(error: AxiosError): Error {
@@ -97,10 +119,7 @@ export function mapAxiosError(error: AxiosError): Error {
   }
 
   if (status === 429) {
-    const retryAfter = parseInt(
-      error.response?.headers?.["retry-after"] as string ?? "60",
-      10,
-    );
+    const retryAfter = parseRetryAfterHeader(error.response?.headers?.["retry-after"]);
     return new RateLimitError("M-Pesa API rate limit exceeded.", {
       statusCode: status,
       requestId,

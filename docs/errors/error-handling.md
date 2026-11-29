@@ -214,7 +214,7 @@ All SDKs include built-in resilience mechanisms configured via `MpesaConfig`:
 
 ### Retries with Exponential Backoff
 
-On transient failures (408, 429, 5xx) and connection/timeout failures, replayable requests are retried automatically. Configure the backoff envelope via `max_retries` inside `retry_config` (Python) or `retryConfig` (TypeScript). Money-moving `POST`s are the exception: they are attempted exactly once by default. An explicit `retry_money_moving_posts` / `retryMoneyMovingPosts` opt-in is valid only for B2C with a non-empty merchant-generated `OriginatorConversationID`; all other POST operations stay single-attempt. HTTP 429 uses `Retry-After` as client behavior only, canceled requests and non-transient 4xx are not retried, and each attempt is a separate circuit-breaker call (see [configuration](../getting-started/configuration.md#retry-semantics)).
+On transient failures (408, 429, 5xx) and connection/timeout failures, replayable requests are retried automatically. Configure the backoff envelope via `max_retries` inside `retry_config` (Python) or `retryConfig` (TypeScript). Money-moving `POST`s are the exception: they are attempted exactly once by default. An explicit `retry_money_moving_posts` / `retryMoneyMovingPosts` opt-in is valid only for B2C with a non-empty merchant-generated `OriginatorConversationID`; all other POST operations stay single-attempt. HTTP 429 uses `Retry-After` as client behavior only, capped by `max_delay_ms` / `maxDelayMs` with malformed values falling back to configured backoff; canceled requests and non-transient 4xx are not retried, and each business attempt is a separate circuit-breaker call (see [configuration](../getting-started/configuration.md#retry-semantics)).
 
 ### Circuit Breaker
 
