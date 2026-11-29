@@ -35,6 +35,8 @@ requests are unaffected.
   B2C via `retry_money_moving_posts` / `retryMoneyMovingPosts` with a
   merchant-generated `OriginatorConversationID`. All other POST operations stay
   single-attempt, so callers must opt in explicitly for the narrow B2C case.
+  The flag is top-level; a nested flag inside `retryAllowlist` was never honored
+  and has been removed.
 - **Callback authenticity is a default-on internal SDK policy.** Secret,
   check-value header, algorithm, raw body, and check value must all be explicit;
   a missing or mismatched input rejects the webhook with zero handlers. Direct

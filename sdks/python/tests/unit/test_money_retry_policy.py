@@ -187,6 +187,51 @@ def test_account_balance_is_never_retry_enabled() -> None:
 
 
 @respx.mock
+def test_mislabeled_non_b2c_post_does_not_inherit_b2c_retries() -> None:
+    _mock_auth()
+    route = respx.post(REVERSAL_URL).respond(500, json={"errorMessage": "boom"})
+    client = Mpesa(_config(retry_money_moving_posts=True))
+    try:
+        with pytest.raises(MpesaAPIError):
+            client._request(
+                "POST",
+                REVERSAL_URL,
+                {"OriginatorConversationID": ORIGINATOR, "Amount": 100},
+                "B2C",
+            )
+        assert route.call_count == 1
+    finally:
+        client.close()
+
+
+@respx.mock
+def test_suffix_or_foreign_host_does_not_spoof_b2c_eligibility() -> None:
+    _mock_auth()
+    route = respx.post(REVERSAL_URL).respond(500, json={"errorMessage": "boom"})
+    foreign_route = respx.post(f"https://attacker.invalid{B2C_URL.removeprefix(BASE_URL)}").respond(
+        500, json={"errorMessage": "boom"}
+    )
+    client = Mpesa(_config(retry_money_moving_posts=True))
+    try:
+        suffix_urls = [
+            f"{REVERSAL_URL}?x=/mpesa/b2c/v3/paymentrequest",
+            f"{REVERSAL_URL}#/mpesa/b2c/v3/paymentrequest",
+            f"https://attacker.invalid{B2C_URL.removeprefix(BASE_URL)}",
+        ]
+        for url in suffix_urls:
+            with pytest.raises(MpesaAPIError):
+                client._request(
+                    "POST",
+                    url,
+                    {"OriginatorConversationID": ORIGINATOR, "Amount": 100},
+                    "B2C",
+                )
+        assert route.call_count + foreign_route.call_count == len(suffix_urls)
+    finally:
+        client.close()
+
+
+@respx.mock
 def test_b2c_non_transient_4xx_is_not_retried() -> None:
     _mock_auth()
     route = respx.post(B2C_URL).respond(400, json={"errorMessage": "bad request"})
@@ -204,16 +249,99 @@ def test_b2c_retry_after_is_client_behavior_only() -> None:
     _mock_auth()
     route = respx.post(B2C_URL)
     route.side_effect = [
-        httpx.Response(429, headers={"Retry-After": "0"}, json={"errorMessage": "slow down"}),
+        httpx.Response(429, headers={"Retry-After": "2"}, json={"errorMessage": "slow down"}),
         httpx.Response(200, json=_SUCCESS),
     ]
-    client = Mpesa(_config(retry_money_moving_posts=True))
+    client = Mpesa(
+        _config(
+            retry_money_moving_posts=True,
+            retry_config={"max_retries": 2, "base_delay_ms": 1, "max_delay_ms": 2000},
+        )
+    )
     try:
         with patch("time.sleep") as sleep:
             result = client.b2c(dict(B2C_PAYLOAD))
         assert result.ResponseCode == "0"
         assert route.call_count == 2
-        sleep.assert_called_once_with(0.0)
+        sleep.assert_called_once_with(2.0)
+    finally:
+        client.close()
+
+
+@respx.mock
+def test_malformed_retry_after_falls_back_to_configured_backoff() -> None:
+    _mock_auth()
+    route = respx.post(B2C_URL)
+    route.side_effect = [
+        httpx.Response(429, headers={"Retry-After": "soon"}, json={"errorMessage": "slow down"}),
+        httpx.Response(200, json=_SUCCESS),
+    ]
+    client = Mpesa(
+        _config(
+            retry_money_moving_posts=True,
+            retry_config={"max_retries": 2, "base_delay_ms": 2000, "max_delay_ms": 2000},
+        )
+    )
+    try:
+        with patch("time.sleep") as sleep:
+            result = client.b2c(dict(B2C_PAYLOAD))
+        assert result.ResponseCode == "0"
+        assert route.call_count == 2
+        sleep.assert_called_once_with(2.0)
+    finally:
+        client.close()
+
+
+@respx.mock
+def test_http_date_retry_after_is_capped_by_configured_backoff() -> None:
+    _mock_auth()
+    route = respx.post(B2C_URL)
+    route.side_effect = [
+        httpx.Response(
+            429,
+            headers={"Retry-After": "Wed, 21 Oct 2099 07:28:00 GMT"},
+            json={"errorMessage": "slow down"},
+        ),
+        httpx.Response(200, json=_SUCCESS),
+    ]
+    client = Mpesa(
+        _config(
+            retry_money_moving_posts=True,
+            retry_config={"max_retries": 2, "base_delay_ms": 1, "max_delay_ms": 2000},
+        )
+    )
+    try:
+        with patch("time.sleep") as sleep:
+            result = client.b2c(dict(B2C_PAYLOAD))
+        assert result.ResponseCode == "0"
+        assert route.call_count == 2
+        sleep.assert_called_once_with(2.0)
+    finally:
+        client.close()
+
+
+@respx.mock
+def test_oversized_numeric_retry_after_is_capped_without_overflow() -> None:
+    _mock_auth()
+    route = respx.post(B2C_URL)
+    route.side_effect = [
+        httpx.Response(
+            429, headers={"Retry-After": "9" * 400}, json={"errorMessage": "slow down"}
+        ),
+        httpx.Response(200, json=_SUCCESS),
+    ]
+    client = Mpesa(
+        _config(
+            retry_money_moving_posts=True,
+            retry_config={"max_retries": 2, "base_delay_ms": 1, "max_delay_ms": 2000},
+        )
+    )
+    try:
+        with patch("time.sleep") as sleep:
+            result = client.b2c(dict(B2C_PAYLOAD))
+        assert result.ResponseCode == "0"
+        assert route.call_count == 2
+        sleep.assert_called_once_with(2.0)
     finally:
         client.close()
 
@@ -229,6 +357,22 @@ def test_b2c_final_429_still_surfaces_a_typed_rate_limit_error() -> None:
         with pytest.raises(RateLimitError) as exc_info:
             client.b2c(dict(B2C_PAYLOAD))
         assert exc_info.value.retry_after == 7
+        assert route.call_count == 1
+    finally:
+        client.close()
+
+
+@respx.mock
+def test_b2c_final_429_preserves_zero_retry_after() -> None:
+    _mock_auth()
+    route = respx.post(B2C_URL).respond(
+        429, headers={"Retry-After": "0"}, json={"errorMessage": "slow down"}
+    )
+    client = Mpesa(_config())
+    try:
+        with pytest.raises(RateLimitError) as exc_info:
+            client.b2c(dict(B2C_PAYLOAD))
+        assert exc_info.value.retry_after == 0
         assert route.call_count == 1
     finally:
         client.close()
@@ -260,6 +404,53 @@ def test_each_b2c_attempt_is_a_separate_breaker_observation() -> None:
         assert route.call_count == 3
     finally:
         client.close()
+
+
+@pytest.mark.anyio
+@respx.mock
+async def test_async_mislabeled_non_b2c_post_does_not_inherit_b2c_retries() -> None:
+    _mock_auth()
+    route = respx.post(REVERSAL_URL).respond(500, json={"errorMessage": "boom"})
+    client = AsyncMpesa(_config(retry_money_moving_posts=True))
+    try:
+        with pytest.raises(MpesaAPIError):
+            await client._request(
+                "POST",
+                REVERSAL_URL,
+                {"OriginatorConversationID": ORIGINATOR, "Amount": 100},
+                "B2C",
+            )
+        assert route.call_count == 1
+    finally:
+        await client.close()
+
+
+@pytest.mark.anyio
+@respx.mock
+async def test_async_suffix_or_foreign_host_does_not_spoof_b2c_eligibility() -> None:
+    _mock_auth()
+    route = respx.post(REVERSAL_URL).respond(500, json={"errorMessage": "boom"})
+    foreign_route = respx.post(f"https://attacker.invalid{B2C_URL.removeprefix(BASE_URL)}").respond(
+        500, json={"errorMessage": "boom"}
+    )
+    client = AsyncMpesa(_config(retry_money_moving_posts=True))
+    try:
+        suffix_urls = [
+            f"{REVERSAL_URL}?x=/mpesa/b2c/v3/paymentrequest",
+            f"{REVERSAL_URL}#/mpesa/b2c/v3/paymentrequest",
+            f"https://attacker.invalid{B2C_URL.removeprefix(BASE_URL)}",
+        ]
+        for url in suffix_urls:
+            with pytest.raises(MpesaAPIError):
+                await client._request(
+                    "POST",
+                    url,
+                    {"OriginatorConversationID": ORIGINATOR, "Amount": 100},
+                    "B2C",
+                )
+        assert route.call_count + foreign_route.call_count == len(suffix_urls)
+    finally:
+        await client.close()
 
 
 @pytest.mark.anyio

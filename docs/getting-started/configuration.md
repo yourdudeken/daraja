@@ -64,8 +64,9 @@ backoff envelope. These values are applied by every SDK (`base_delay_ms` /
   configured backoff and server-supplied delays are capped by `max_delay_ms`
   / `maxDelayMs`. Canceled requests and non-transient `4xx` responses are not
   retried. Each business attempt is recorded as a separate circuit-breaker call,
-  and retry counts/reasons are logged. Internal OAuth token fetches keep their
-  own bounded replayable GET retries outside that business breaker count.
+  and retry counts/reasons are logged. TypeScript internal OAuth token fetches
+  keep their own bounded replayable GET retries outside that business breaker
+  count; Python token fetches remain single-attempt.
 
 ### Idempotency keys
 

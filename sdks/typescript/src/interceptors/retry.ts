@@ -80,15 +80,16 @@ export function retryDelayMs(error: unknown, attempt: number, config: RetryConfi
   return calculateBackoff(attempt, config.baseDelayMs, config.maxDelayMs);
 }
 
-function parseRetryAfterHeader(value: unknown): number {
+/** `undefined` means absent or malformed: callers use configured backoff. */
+function parseRetryAfterHeader(value: unknown): number | undefined {
   const raw = Array.isArray(value) ? value[0] : value;
   const text = typeof raw === "string" ? raw.trim() : String(raw ?? "").trim();
-  if (!text) return 60;
+  if (!text) return undefined;
   const seconds = Number(text);
   if (Number.isFinite(seconds)) return Math.max(0, Math.trunc(seconds));
   const date = Date.parse(text);
   if (!Number.isNaN(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
-  return 60;
+  return undefined;
 }
 
 export function mapAxiosError(error: AxiosError): Error {

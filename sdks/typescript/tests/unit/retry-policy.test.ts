@@ -103,6 +103,35 @@ describe("Retry policy", () => {
     expect(attempts).toBe(2);
   });
 
+  it("retries a transient OAuth GET failure without counting it as a business attempt", async () => {
+    let tokenAttempts = 0;
+    nock(BASE)
+      .get("/oauth/v1/generate")
+      .query({ grant_type: "client_credentials" })
+      .times(ALLOWED)
+      .reply(function () {
+        tokenAttempts += 1;
+        return tokenAttempts === 1
+          ? [500, { errorMessage: "boom" }]
+          : [200, { access_token: "token-after-retry", expires_in: 3599 }];
+      });
+    let businessAttempts = 0;
+    nock(BASE)
+      .post(B2C_PATH)
+      .times(ALLOWED)
+      .reply(function () {
+        businessAttempts += 1;
+        return [200, { ok: true }];
+      });
+
+    const client = createClient(optIn());
+    await expect(
+      client.post(B2C_PATH, { OriginatorConversationID: ORIGINATOR, Amount: 1 }, "B2C"),
+    ).resolves.toEqual({ ok: true });
+    expect(tokenAttempts).toBe(2);
+    expect(businessAttempts).toBe(1);
+  });
+
   it("does not retry a money-moving POST by default, even with local dedupe enabled", async () => {
     mockAuth("post-default-token");
     let attempts = 0;
@@ -262,6 +291,72 @@ describe("Retry policy", () => {
     expect(attempts).toBe(1);
   });
 
+  it("does not let a caller label turn a non-B2C POST into a B2C retry", async () => {
+    mockAuth("mislabel-non-b2c-token");
+    let attempts = 0;
+    nock(BASE)
+      .post("/mpesa/reversal/v1/request")
+      .times(ALLOWED)
+      .reply(function () {
+        attempts += 1;
+        return [500, { errorMessage: "boom" }];
+      });
+
+    const client = createClient(optIn());
+    await expect(
+      client.post(
+        "/mpesa/reversal/v1/request",
+        { OriginatorConversationID: ORIGINATOR, Amount: 1 },
+        "B2C",
+      ),
+    ).rejects.toThrow(MpesaAPIError);
+    expect(attempts).toBe(1);
+  });
+
+  it("does not let a suffix or foreign host spoof B2C URL eligibility", async () => {
+    mockAuth("suffix-spoof-token");
+    const foreignBase = "https://attacker.invalid";
+    const spoofedUrls = [
+      `/mpesa/reversal/v1/request?x=${B2C_PATH}`,
+      `/mpesa/reversal/v1/request#${B2C_PATH}`,
+      `${foreignBase}${B2C_PATH}`,
+    ];
+    let attempts = 0;
+    const reply = function (): [number, { errorMessage: string }] {
+      attempts += 1;
+      return [500, { errorMessage: "boom" }];
+    };
+    nock(BASE).post("/mpesa/reversal/v1/request").query({ x: B2C_PATH }).times(ALLOWED).reply(reply);
+    nock(BASE).post("/mpesa/reversal/v1/request").times(ALLOWED).reply(reply);
+    nock(foreignBase).post(B2C_PATH).times(ALLOWED).reply(reply);
+
+    const client = createClient(optIn());
+    for (const url of spoofedUrls) {
+      await expect(
+        client.post(url, { OriginatorConversationID: ORIGINATOR, Amount: 1 }, "B2C"),
+      ).rejects.toThrow(MpesaAPIError);
+    }
+    expect(attempts).toBe(spoofedUrls.length);
+  });
+
+  it("does not retry a B2C URL when the caller label names another operation", async () => {
+    mockAuth("mislabel-b2c-token");
+    let attempts = 0;
+    nock(BASE)
+      .post(B2C_PATH)
+      .times(ALLOWED)
+      .reply(function () {
+        attempts += 1;
+        return [500, { errorMessage: "boom" }];
+      });
+
+    const client = createClient(optIn());
+    await expect(
+      client.post(B2C_PATH, { OriginatorConversationID: ORIGINATOR, Amount: 1 }, "STK"),
+    ).rejects.toThrow(MpesaAPIError);
+    expect(attempts).toBe(1);
+  });
+
   it("never uses the Account Balance originator as a retry key", async () => {
     mockAuth("balance-token");
     let attempts = 0;
@@ -324,6 +419,7 @@ describe("Retry policy", () => {
 
   it("honours Retry-After when a replayable request is rate limited", async () => {
     mockAuth("get-429-token");
+    const setTimeoutSpy = vi.spyOn(global, "setTimeout");
     let attempts = 0;
     nock(BASE)
       .get("/mpesa/probe/v1/resource")
@@ -331,17 +427,21 @@ describe("Retry policy", () => {
       .reply(function () {
         attempts += 1;
         return attempts === 1
-          ? [429, { errorMessage: "too many requests" }, { "Retry-After": "0" }]
+          ? [429, { errorMessage: "too many requests" }, { "Retry-After": "2" }]
           : [200, { ok: true }];
       });
 
-    const client = createClient();
+    const client = createClient({
+      retryConfig: { maxRetries: 2, baseDelayMs: 1, maxDelayMs: 5000 },
+    });
     await expect(client.get("/mpesa/probe/v1/resource")).resolves.toEqual({ ok: true });
     expect(attempts).toBe(2);
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2000);
   });
 
   it("honours Retry-After for an opted-in B2C retry", async () => {
     mockAuth("b2c-429-token");
+    const setTimeoutSpy = vi.spyOn(global, "setTimeout");
     let attempts = 0;
     nock(BASE)
       .post(B2C_PATH)
@@ -349,15 +449,64 @@ describe("Retry policy", () => {
       .reply(function () {
         attempts += 1;
         return attempts === 1
-          ? [429, { errorMessage: "too many requests" }, { "Retry-After": "0" }]
+          ? [429, { errorMessage: "too many requests" }, { "Retry-After": "2" }]
           : [200, { ok: true }];
       });
 
-    const client = createClient(optIn());
+    const client = createClient(
+      optIn({ retryConfig: { maxRetries: 2, baseDelayMs: 1, maxDelayMs: 5000 } }),
+    );
     await expect(
       client.post(B2C_PATH, { OriginatorConversationID: ORIGINATOR, Amount: 1 }, "B2C"),
     ).resolves.toEqual({ ok: true });
     expect(attempts).toBe(2);
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2000);
+  });
+
+  it("falls back to configured backoff for a malformed Retry-After", async () => {
+    mockAuth("get-bad-retry-after-token");
+    const setTimeoutSpy = vi.spyOn(global, "setTimeout");
+    let attempts = 0;
+    nock(BASE)
+      .get("/mpesa/probe/v1/resource")
+      .times(ALLOWED)
+      .reply(function () {
+        attempts += 1;
+        return attempts === 1
+          ? [429, { errorMessage: "too many requests" }, { "Retry-After": "soon" }]
+          : [200, { ok: true }];
+      });
+
+    const client = createClient({
+      retryConfig: { maxRetries: 2, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    await expect(client.get("/mpesa/probe/v1/resource")).resolves.toEqual({ ok: true });
+    expect(attempts).toBe(2);
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 5);
+  });
+
+  it("caps a large Retry-After value by maxDelayMs", async () => {
+    mockAuth("get-date-retry-after-token");
+    const setTimeoutSpy = vi.spyOn(global, "setTimeout");
+    let attempts = 0;
+    nock(BASE)
+      .get("/mpesa/probe/v1/resource")
+      .times(ALLOWED)
+      .reply(function () {
+        attempts += 1;
+        return attempts === 1
+          ? [
+              429,
+              { errorMessage: "too many requests" },
+              { "Retry-After": new Date(Date.now() + 60_000).toUTCString() },
+            ]
+          : [200, { ok: true }];
+      });
+
+    const client = createClient();
+    await expect(client.get("/mpesa/probe/v1/resource")).resolves.toEqual({ ok: true });
+    expect(attempts).toBe(2);
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 5);
   });
 
   it("retries a transport failure for a replayable request", async () => {

@@ -1,7 +1,6 @@
 import http from "node:http";
 import https from "node:https";
 import axios, {
-  AxiosHeaders,
   type AxiosInstance,
   type AxiosRequestConfig,
   type AxiosResponse,
@@ -48,8 +47,21 @@ function resolveRetryAllowlist(config: MpesaConfig): RetryAllowlistConfig {
   return { operations: [...operations] };
 }
 
-function isB2cUrl(url: string | undefined): boolean {
-  return url === B2C_PATH || (url?.endsWith(B2C_PATH) ?? false);
+/**
+ * Match the approved B2C endpoint as a parsed origin + pathname, not a string
+ * suffix. A query or fragment ending in the B2C path must not grant a retry for
+ * a different endpoint, and a foreign host with the same path is not approved.
+ */
+function isB2cUrl(url: string | undefined, config: ResolvedConfig): boolean {
+  if (!url) return false;
+  try {
+    const base = getBaseUrl(config.environment);
+    const candidate = new URL(url, base);
+    const canonical = new URL(B2C_PATH, base);
+    return candidate.origin === canonical.origin && candidate.pathname === canonical.pathname;
+  } catch {
+    return false;
+  }
 }
 
 function retryOriginatorOf(body: unknown): unknown {
@@ -91,7 +103,7 @@ function effectiveMaxRetries(
   // The operation label is telemetry supplied by the caller; only the endpoint
   // decides whether a POST is the approved B2C operation. A mislabeled non-B2C
   // POST therefore stays single-attempt rather than inheriting the opt-in.
-  if (!isB2cUrl(url)) return 0;
+  if (!isB2cUrl(url, config)) return 0;
   const operation = operationName ?? APPROVED_RETRY_OPERATION;
   if (
     operation !== APPROVED_RETRY_OPERATION ||
@@ -117,19 +129,25 @@ function effectiveMaxRetries(
  * case-insensitive and trimmed by the HTTP layer.
  */
 function withoutForbiddenWireHeader(headers: unknown): Record<string, unknown> {
-  const source =
-    headers instanceof AxiosHeaders
-      ? (headers.toJSON() as Record<string, unknown>)
-      : headers && typeof headers === "object" && !Array.isArray(headers)
-        ? (headers as Record<string, unknown>)
-        : {};
+  // Duck-typed so mocked Axios modules need not export the AxiosHeaders class.
+  const toPlain = (value: unknown): Record<string, unknown> => {
+    if (value && typeof value === "object" && "toJSON" in value) {
+      const serializer = (value as { toJSON?: unknown }).toJSON;
+      if (typeof serializer === "function") {
+        return serializer.call(value) as Record<string, unknown>;
+      }
+    }
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  };
+  const source = toPlain(headers);
   const result: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(source)) {
     if (name.trim().toLowerCase() === FORBIDDEN_WIRE_HEADER) continue;
-    result[name] =
-      value instanceof AxiosHeaders || (value && typeof value === "object" && !Array.isArray(value))
-        ? withoutForbiddenWireHeader(value)
-        : value;
+    result[name] = value && typeof value === "object" && !Array.isArray(value)
+      ? withoutForbiddenWireHeader(value)
+      : value;
   }
   return result;
 }

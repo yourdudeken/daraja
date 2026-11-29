@@ -4,16 +4,16 @@ import logging
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from weakref import WeakValueDictionary
 
 import httpx
 
 from daraja.client.async_client import AsyncMpesa as AsyncMpesa
-from daraja.environment import ENDPOINTS, get_full_url
+from daraja.environment import ENDPOINTS, get_base_url, get_full_url
 from daraja.exceptions import (
     APIConnectionError,
     AuthenticationError,
@@ -189,24 +189,32 @@ _B2C_PATH = ENDPOINTS["B2C"]
 _DEFAULT_RETRY_AFTER_SECONDS = 60
 
 
-def _is_b2c_url(url: str) -> bool:
-    return url == _B2C_PATH or url.endswith(_B2C_PATH)
+def _is_b2c_url(url: str, config: MpesaConfig) -> bool:
+    """Match the approved B2C endpoint by parsed origin + path, never a suffix."""
+    parsed = urlsplit(url)
+    if parsed.path != _B2C_PATH:
+        return False
+    if not parsed.netloc:
+        return True
+    expected = urlsplit(get_base_url(config.environment))
+    return parsed.scheme == expected.scheme and parsed.netloc == expected.netloc
 
 
-def _parse_retry_after_seconds(value: str | None) -> int:
+def _parse_retry_after_seconds(value: str | None) -> int | None:
+    """Parse a valid Retry-After value; None means absent/malformed."""
     raw = (value or "").strip()
     if not raw:
-        return _DEFAULT_RETRY_AFTER_SECONDS
+        return None
     try:
         seconds = int(raw)
     except ValueError:
         try:
             when = parsedate_to_datetime(raw)
             if when.tzinfo is None:
-                when = when.replace(tzinfo=timezone.utc)
-            seconds = int((when - datetime.now(timezone.utc)).total_seconds())
+                when = when.replace(tzinfo=UTC)
+            seconds = int((when - datetime.now(UTC)).total_seconds())
         except (TypeError, ValueError, OverflowError):
-            return _DEFAULT_RETRY_AFTER_SECONDS
+            return None
     return max(0, seconds)
 
 
@@ -230,7 +238,7 @@ def _effective_max_retries(
         return 0
     # The operation label is supplied by the typed service layer; the endpoint
     # is the authority. A mislabeled non-B2C POST stays single-attempt.
-    if not _is_b2c_url(url):
+    if not _is_b2c_url(url, config):
         return 0
     if operation_name not in config.retry_allowlist.operations:
         return 0
@@ -603,7 +611,11 @@ class Mpesa:
                             raise RateLimitError(
                                 "Rate limit exceeded.",
                                 status_code=429,
-                                retry_after=exc.retry_after or 60,
+                                retry_after=(
+                                    exc.retry_after
+                                    if exc.retry_after is not None
+                                    else _DEFAULT_RETRY_AFTER_SECONDS
+                                ),
                                 request_id=request_id,
                                 raw_response=exc.response.text,
                             ) from exc
@@ -622,17 +634,18 @@ class Mpesa:
                             raw_response=exc.response.text,
                         ) from exc
 
-                    if exc.retry_after is not None:
-                        delay = min(
-                            float(exc.retry_after),
-                            self._config.retry_config.max_delay_ms / 1000,
-                        )
-                    else:
+                    if exc.retry_after is None:
                         delay = calculate_backoff(
                             attempt,
                             self._config.retry_config.base_delay_ms,
                             self._config.retry_config.max_delay_ms,
                         )
+                    elif exc.retry_after <= self._config.retry_config.max_delay_ms // 1000:
+                        # Compare before float() so an oversized header cannot
+                        # overflow before the configured cap is applied.
+                        delay = float(exc.retry_after)
+                    else:
+                        delay = self._config.retry_config.max_delay_ms / 1000
                     self._logger.warning(
                         "Retryable status code, backing off",
                         extra={
