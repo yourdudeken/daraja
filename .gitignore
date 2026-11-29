@@ -54,7 +54,6 @@ tsconfig.tsbuildinfo
 coverage/
 test-results/
 playwright-report/
-daraja_docs_v3/
 eslintcache
 .eslintcache
 .stylelintcache
@@ -101,7 +100,7 @@ yarn.lock.cache
 *.rej
 
 # === daraja docs ===
-daraja-docs/
+docs/daraja/
 
 # === swe ===
 # https://github.com/yourdudeken/swe
@@ -110,4 +109,3 @@ AGENTS.md
 opencode.jsonc
 specs/
 plans/
-audit/
