@@ -330,7 +330,7 @@ export const source: Readonly<Record<string, readonly Citation[]>> = {
 export const prohibited_inferences: readonly string[] = [
   "No universal callback signature header, algorithm, or secret: D-01 makes authenticity an explicitly configured internal SDK policy; the official docs state IP whitelisting and bearer tokens only.",
   "No canonical callback HMAC header name is claimed as Daraja-native.",
-  "No X-Idempotency-Key header is emitted or treated as a dedupe guarantee; only B2C OriginatorConversationID is the approved opt-in identifier under D-02.",
+  "No undocumented idempotency request header is emitted or treated as a dedupe guarantee; only B2C OriginatorConversationID is the approved opt-in identifier under D-02.",
   "No HTTP method is asserted where the official Bill Manager document states none; method:null is intentional there.",
   "No field alias from conflicting official docs is silently selected; RequestRefID/RequestRefId, Command ID/CommandID, and AccountReference/Account Reference conflicts are recorded, not resolved by inference.",
   "No non-canonical IoT operation is encoded; IOT_MANAGE is Python/legacy parity only and is never an official v3 operation under D-06.",

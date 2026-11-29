@@ -239,7 +239,7 @@ class TestRequestPipeline:
             client.close()
 
     @respx.mock
-    def test_retryable_status_code_retries(self):
+    def test_money_post_transient_status_is_not_retried_by_default(self):
         _mock_auth(respx)
         route = respx.post(f"{BASE_URL}/mpesa/stkpush/v1/processrequest")
         route.side_effect = [
@@ -248,19 +248,19 @@ class TestRequestPipeline:
         ]
         client = make_client()
         try:
-            result = client.stk_push({
-                "BusinessShortCode": 174379,
-                "TransactionType": "CustomerPayBillOnline",
-                "Amount": 1,
-                "PartyA": 254708374149,
-                "PartyB": 174379,
-                "PhoneNumber": 254708374149,
-                "CallBackURL": "https://example.com/cb",
-                "AccountReference": "ref",
-                "TransactionDesc": "desc",
-            })
-            assert result.ResponseCode == "0"
-            assert route.call_count == 2
+            with pytest.raises(MpesaAPIError):
+                client.stk_push({
+                    "BusinessShortCode": 174379,
+                    "TransactionType": "CustomerPayBillOnline",
+                    "Amount": 1,
+                    "PartyA": 254708374149,
+                    "PartyB": 174379,
+                    "PhoneNumber": 254708374149,
+                    "CallBackURL": "https://example.com/cb",
+                    "AccountReference": "ref",
+                    "TransactionDesc": "desc",
+                })
+            assert route.call_count == 1
         finally:
             client.close()
 

@@ -25,16 +25,16 @@ requests are unaffected.
 ### Behaviour changes to know about
 
 - **Read-style POSTs are never cached.** Queries, status checks, balances,
-  validations and calculations were answered from the 24-hour idempotency store
+  validations and calculations were answered from the 24-hour local dedupe store
   like any other POST, so a repeated query could return a stale answer. They now
-  always reach the API. Mutating operations keep the cache, which is what makes a
-  repeat of those safe — see
+  always reach the API. Mutating operations keep the local cache — see
   [Idempotency keys](configuration.md#idempotency-keys).
-- **Payments are retried when the documented policy says so.** The TypeScript
-  retry interceptor previously ignored `maxRetries` for every POST; it now
-  replays a POST that carries the SDK's idempotency key (any mutating call while
-  idempotency is enabled), so a transient 5xx or connection failure no longer
-  fails the payment outright. A POST without such a key is still attempted once.
+- **Money-moving POSTs are attempted once by default.** Earlier SDKs could replay
+  a POST using an undocumented idempotency header; that header is never emitted
+  or treated as a replay guarantee now. Optional retries are available only for
+  B2C via `retry_money_moving_posts` / `retryMoneyMovingPosts` with a
+  merchant-generated `OriginatorConversationID`. All other POST operations stay
+  single-attempt, so callers must opt in explicitly for the narrow B2C case.
 - **Callback authenticity is a default-on internal SDK policy.** Secret,
   check-value header, algorithm, raw body, and check value must all be explicit;
   a missing or mismatched input rejects the webhook with zero handlers. Direct
@@ -65,9 +65,11 @@ requests are unaffected.
   storage error no longer leaves the worker permanently stopped.
 - A mapped TypeScript error now carries the request ID the SDK sent when the
   failure body does not include one.
-- Python retries honour `retry_config` (attempt count, delays) with jitter, and
+- Replayable requests honour `retry_config` (attempt count, delays) with jitter,
   the circuit breaker counts only failures that mean the endpoint is unhealthy —
-  auth and validation errors no longer open it.
+  auth and validation errors no longer open it — and each retry attempt is a
+  separate breaker observation. Money-moving POSTs are the explicit exception
+  described above.
 - Webhook and audit-log redaction covers nested payloads, and the Python token
   cache and both queues no longer leak a token or a queued payload file with
   permissive file modes.

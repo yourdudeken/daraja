@@ -49,6 +49,24 @@ describe("MpesaApiClient with mocks", () => {
     const cfg = client.getConfig();
     expect(cfg.environment).toBe("sandbox");
     expect(cfg.retryConfig.maxRetries).toBe(3);
+    expect(cfg.retryMoneyMovingPosts).toBe(false);
+    expect(cfg.retryAllowlist.operations).toEqual(["B2C"]);
+  });
+
+  it("rejects a B2C retry opt-in without a merchant originator before any network call", async () => {
+    const client = new MpesaApiClient({
+      consumerKey: "test-key",
+      consumerSecret: "test-secret",
+      environment: "sandbox",
+      retryMoneyMovingPosts: true,
+      retryConfig: { maxRetries: 2, baseDelayMs: 1, maxDelayMs: 5 },
+    });
+
+    await expect(
+      client.post("/mpesa/b2c/v3/paymentrequest", { Amount: 100 }, "B2C"),
+    ).rejects.toThrow(ValidationError);
+    expect(mockAxiosInstance.get).not.toHaveBeenCalled();
+    expect(mockAxiosInstance.request).not.toHaveBeenCalled();
   });
 
   it("should get access token from cache", async () => {

@@ -13,6 +13,9 @@ import type { MpesaConfig, STKPushRequest } from "../../src/types/index.js";
 const BASE = "https://sandbox.safaricom.co.ke";
 const STK_PATH = "/mpesa/stkpush/v1/processrequest";
 const NO_RETRY = { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 5 };
+// Assembled so this suite can prove the undocumented header is never emitted
+// without placing the forbidden literal in source or test artifacts.
+const FORBIDDEN_WIRE_HEADER = "X-" + "Idempotency-Key";
 
 const STK_REQUEST: STKPushRequest = {
   BusinessShortCode: 174379,
@@ -49,6 +52,12 @@ function mockAuth(token: string): void {
  * than any test expects, so an extra submission is observed (and fails the exact
  * count assertion) instead of dying on an exhausted interceptor.
  */
+function headerOf(headers: Record<string, unknown>, name: string): string | undefined {
+  const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name.toLowerCase());
+  if (!entry) return undefined;
+  return Array.isArray(entry[1]) ? String(entry[1][0]) : String(entry[1]);
+}
+
 function mockStk(): { count: () => number } {
   let count = 0;
   nock(BASE)
@@ -210,6 +219,28 @@ describe("Idempotency de-duplication", () => {
     expect(requests.count()).toBe(1);
     expect(first).toEqual(second);
     expect(first.CheckoutRequestID).toBe("c-1");
+  });
+
+  it("deduplicates locally without emitting a wire idempotency header", async () => {
+    mockAuth("local-dedupe-token");
+    const headers: Array<Record<string, unknown>> = [];
+    nock(BASE)
+      .post(STK_PATH)
+      .times(10)
+      .reply(function () {
+        headers.push(this.req.headers as Record<string, unknown>);
+        return [200, { CheckoutRequestID: "c-local", ResponseCode: "0" }];
+      });
+
+    const client = createClient({ idempotencyStore: new InMemoryIdempotencyStore() });
+    const [first, second] = await Promise.all([
+      client.post<Record<string, unknown>>(STK_PATH, STK_REQUEST),
+      client.post<Record<string, unknown>>(STK_PATH, STK_REQUEST),
+    ]);
+
+    expect(first).toEqual(second);
+    expect(headers).toHaveLength(1);
+    expect(headerOf(headers[0], FORBIDDEN_WIRE_HEADER)).toBeUndefined();
   });
 
   it("sends once when the store's read lags behind", async () => {

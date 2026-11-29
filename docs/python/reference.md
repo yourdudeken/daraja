@@ -251,6 +251,8 @@ Pydantic model. All fields:
 | `timeout` | `int` | `30` | Seconds |
 | `max_retries` | `int \| None` | `None` | Overrides `retry_config.max_retries` when set |
 | `retry_config` | `RetryConfig` | `RetryConfig()` | `max_retries=3`, `base_delay_ms=1000`, `max_delay_ms=30000` |
+| `retry_money_moving_posts` | `bool` | `False` | Money-POST retry opt-in; B2C only |
+| `retry_allowlist` | `RetryAllowlistConfig` | `RetryAllowlistConfig()` | `operations=frozenset({"B2C"})`; other values are rejected |
 | `circuit_breaker_config` | `dict \| None` | `None` | |
 | `rate_limiter_config` | `dict \| None` | `None` | |
 | `enable_idempotency` | `bool` | `True` | |
@@ -269,11 +271,21 @@ class RetryConfig(BaseModel):
     base_delay_ms: int = 1000
     max_delay_ms: int = 30000
 
+class RetryAllowlistConfig(BaseModel):
+    retry_money_moving_posts: bool = False
+    operations: frozenset[str] = frozenset({"B2C"})
+
 class ConnectionPoolConfig(BaseModel):
     max_connections: int = 50
     max_keepalive_connections: int = 10
     keepalive_expiry: float = 30.0
 ```
+
+Money-moving `POST`s are attempted once by default. The opt-in above is valid
+only when the caller supplies a non-empty merchant-generated
+`OriginatorConversationID`; no undocumented idempotency header is emitted or
+treated as a replay guarantee. Local dedupe remains available through
+`idempotency_store`.
 
 ---
 

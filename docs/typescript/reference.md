@@ -285,6 +285,8 @@ interface MpesaConfig {
   webhookAlgorithm?: string;                 // e.g. "hmac-sha256"
   timeout?: number;                          // milliseconds, default 30000
   retryConfig?: RetryConfig;                 // { maxRetries, baseDelayMs, maxDelayMs }
+  retryMoneyMovingPosts?: boolean;           // default false; B2C-only opt-in
+  retryAllowlist?: { operations?: readonly string[] }; // only "B2C" is accepted
   circuitBreakerConfig?: CircuitBreakerConfig;
   rateLimiterConfig?: RateLimiterConfig;
   enableIdempotency?: boolean;
@@ -297,6 +299,12 @@ interface MpesaConfig {
   redisUrl?: string;
 }
 ```
+
+Money-moving `POST`s are attempted once by default. The opt-in above is valid
+only when the caller supplies a non-empty merchant-generated
+`OriginatorConversationID`; no undocumented idempotency header is emitted or
+treated as a replay guarantee. Local dedupe remains available through
+`idempotencyStore`.
 
 ---
 

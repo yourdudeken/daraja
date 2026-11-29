@@ -18,6 +18,7 @@ from daraja.exceptions import (
     MpesaAPIError,
     RateLimitError,
     TimeoutError,
+    ValidationError,
 )
 from daraja.models import (
     AccessTokenResponse,
@@ -163,6 +164,57 @@ _LOGGER = logging.getLogger("mpesa")
 
 def _generate_request_id() -> str:
     return f"mpesa-{uuid.uuid4().hex[:16]}"
+
+
+class _RetryableResponseError(Exception):
+    """Internal signal for a transient HTTP outcome that may be replayed."""
+
+    def __init__(
+        self,
+        status_code: int,
+        response: httpx.Response,
+        retry_after: int | None = None,
+    ) -> None:
+        super().__init__(f"Retryable response status {status_code}")
+        self.status_code = status_code
+        self.response = response
+        self.retry_after = retry_after
+
+
+_APPROVED_RETRY_OPERATION = "B2C"
+_RETRY_ORIGINATOR_FIELD = "OriginatorConversationID"
+
+
+def _effective_max_retries(
+    config: MpesaConfig,
+    method: str,
+    operation_name: str | None,
+    json_data: dict[str, Any] | list[Any] | None,
+) -> int:
+    """Resolve the attempt budget for one logical call.
+
+    Only POST needs a safety gate. Read methods keep their configured retries;
+    a money-moving POST has one attempt unless B2C is explicitly opted in and
+    the caller-supplied merchant originator is present.
+    """
+    configured = max(0, config.retry_config.max_retries)
+    if method.upper() != "POST":
+        return configured
+    if not config.retry_money_moving_posts:
+        return 0
+    if operation_name not in config.retry_allowlist.operations:
+        return 0
+    if operation_name != _APPROVED_RETRY_OPERATION:
+        return 0
+
+    body = json_data if isinstance(json_data, dict) else None
+    originator = body.get(_RETRY_ORIGINATOR_FIELD) if body is not None else None
+    if not isinstance(originator, str) or not originator.strip():
+        raise ValidationError(
+            "B2C retry opt-in requires a merchant-generated "
+            f"{_RETRY_ORIGINATOR_FIELD}."
+        )
+    return configured
 
 
 class _TokenManager:
@@ -418,137 +470,74 @@ class Mpesa:
         idempotency_key: str | None,
     ) -> dict[str, Any]:
         idempotency_store = self._idempotency_store
+        max_retries = _effective_max_retries(
+            self._config, method, operation_name, json_data
+        )
 
         self._rate_limiter.acquire(url)
 
-        def do_request() -> dict[str, Any]:
+        def attempt_once() -> dict[str, Any]:
+            token = self._token_manager.get_token()
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "X-Request-ID": request_id,
+            }
+            # `idempotency_key` is only a local de-duplication key. No header is
+            # emitted: the provider contract has no such header.
+            response = self._client.request(
+                method=method,
+                url=url,
+                json=json_data,
+                headers=headers,
+            )
 
-            last_error: Exception | None = None
-            for attempt in range(self._config.retry_config.max_retries + 1):
-                try:
-                    if attempt > 0:
-                        self._logger.warning(
-                            "Retrying request",
-                            extra={"attempt": attempt, "url": url, "request_id": request_id},
-                        )
+            if response.status_code == 401:
+                self._token_manager.invalidate()
+                raise AuthenticationError(
+                    "Authentication failed.",
+                    status_code=401,
+                    request_id=request_id,
+                    raw_response=response.text,
+                )
 
-                    token = self._token_manager.get_token()
-                    headers = {
-                        "Authorization": f"Bearer {token}",
-                        "X-Request-ID": request_id,
-                    }
-                    if idempotency_key:
-                        headers["X-Idempotency-Key"] = idempotency_key
-                    response = self._client.request(
-                        method=method,
-                        url=url,
-                        json=json_data,
-                        headers=headers,
-                    )
+            if response.status_code == 429:
+                retry_after = int(response.headers.get("Retry-After", "60"))
+                raise _RetryableResponseError(429, response, retry_after)
 
-                    if (
-                        response.status_code in RETRYABLE_STATUS_CODES
-                        and attempt < self._config.retry_config.max_retries
-                    ):
-                        delay = calculate_backoff(
-                            attempt,
-                            self._config.retry_config.base_delay_ms,
-                            self._config.retry_config.max_delay_ms,
-                        )
-                        self._logger.warning(
-                            "Retryable status code, backing off",
-                            extra={
-                                "status": response.status_code,
-                                "delay": delay,
-                                "attempt": attempt,
-                                "request_id": request_id,
-                            },
-                        )
-                        time.sleep(delay)
-                        continue
+            if response.status_code in RETRYABLE_STATUS_CODES:
+                raise _RetryableResponseError(response.status_code, response)
 
-                    if response.status_code == 401:
-                        self._token_manager.invalidate()
-                        raise AuthenticationError(
-                            "Authentication failed.",
-                            status_code=401,
-                            request_id=request_id,
-                            raw_response=response.text,
-                        )
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                self._logger.error(
+                    "API error response",
+                    extra={
+                        "status": exc.response.status_code,
+                        "body": exc.response.text,
+                        "request_id": request_id,
+                    },
+                )
+                raise MpesaAPIError(
+                    str(exc),
+                    status_code=exc.response.status_code,
+                    request_id=request_id,
+                    raw_response=exc.response.text,
+                ) from exc
 
-                    if response.status_code == 429:
-                        retry_after = int(response.headers.get("Retry-After", "60"))
-                        raise RateLimitError(
-                            "Rate limit exceeded.",
-                            status_code=429,
-                            retry_after=retry_after,
-                            request_id=request_id,
-                            raw_response=response.text,
-                        )
-
-                    response.raise_for_status()
-                    json_result = cast(dict[str, Any], response.json())
-                    if idempotency_key and idempotency_store is not None:
-                        idempotency_store.set(idempotency_key, json_result, 86400_000)
-                    self._logger.debug(
-                        "Request successful",
-                        extra={
-                            "method": method,
-                            "url": url,
-                            "status": response.status_code,
-                            "request_id": request_id,
-                        },
-                    )
-                    return json_result
-
-                except httpx.TimeoutException as e:
-                    last_error = TimeoutError("Request timed out.", cause=e, request_id=request_id)
-                    if attempt < self._config.retry_config.max_retries:
-                        delay = calculate_backoff(
-                            attempt,
-                            self._config.retry_config.base_delay_ms,
-                            self._config.retry_config.max_delay_ms,
-                        )
-                        time.sleep(delay)
-                        continue
-                    raise last_error
-
-                except httpx.ConnectError as e:
-                    last_error = APIConnectionError(
-                        "Connection failed.", cause=e, request_id=request_id
-                    )
-                    if attempt < self._config.retry_config.max_retries:
-                        delay = calculate_backoff(
-                            attempt,
-                            self._config.retry_config.base_delay_ms,
-                            self._config.retry_config.max_delay_ms,
-                        )
-                        time.sleep(delay)
-                        continue
-                    raise last_error
-
-                except (AuthenticationError, RateLimitError):
-                    raise
-
-                except httpx.HTTPStatusError as e:
-                    self._logger.error(
-                        "API error response",
-                        extra={
-                            "status": e.response.status_code,
-                            "body": e.response.text,
-                            "request_id": request_id,
-                        },
-                    )
-                    raise MpesaAPIError(
-                        str(e),
-                        status_code=e.response.status_code,
-                        request_id=request_id,
-                        raw_response=e.response.text,
-                    )
-
-            if last_error:
-                raise last_error
-            raise MpesaAPIError("Request failed after retries.", request_id=request_id)
+            json_result = cast(dict[str, Any], response.json())
+            if idempotency_key and idempotency_store is not None:
+                idempotency_store.set(idempotency_key, json_result, 86400_000)
+            self._logger.debug(
+                "Request successful",
+                extra={
+                    "method": method,
+                    "url": url,
+                    "status": response.status_code,
+                    "request_id": request_id,
+                },
+            )
+            return json_result
 
         span_name = f"mpesa.http.{method.lower()}"
         with with_span(
@@ -561,12 +550,100 @@ class Mpesa:
                 "rpc.system": "mpesa",
             },
         ) as span:
-            result = self._circuit_breaker.call(do_request)
-            if isinstance(result, dict):
-                rc = result.get("ResponseCode", "")
-                if rc:
-                    span.set_attribute("mpesa.response_code", rc)
-            return result
+            for attempt in range(max_retries + 1):
+                if attempt > 0:
+                    self._logger.warning(
+                        "Retrying request",
+                        extra={
+                            "attempt": attempt,
+                            "max_retries": max_retries,
+                            "url": url,
+                            "request_id": request_id,
+                        },
+                    )
+                    span.set_attribute("mpesa.retry_count", attempt)
+
+                try:
+                    # One circuit-breaker observation per outbound attempt. A
+                    # retry loop must never be hidden inside a single call.
+                    result = self._circuit_breaker.call(attempt_once)
+                except _RetryableResponseError as exc:
+                    if attempt >= max_retries:
+                        if exc.status_code == 429:
+                            raise RateLimitError(
+                                "Rate limit exceeded.",
+                                status_code=429,
+                                retry_after=exc.retry_after or 60,
+                                request_id=request_id,
+                                raw_response=exc.response.text,
+                            ) from exc
+                        self._logger.error(
+                            "API error response",
+                            extra={
+                                "status": exc.status_code,
+                                "body": exc.response.text,
+                                "request_id": request_id,
+                            },
+                        )
+                        raise MpesaAPIError(
+                            f"Request failed with status {exc.status_code}.",
+                            status_code=exc.status_code,
+                            request_id=request_id,
+                            raw_response=exc.response.text,
+                        ) from exc
+
+                    if exc.retry_after is not None:
+                        delay = float(exc.retry_after)
+                    else:
+                        delay = calculate_backoff(
+                            attempt,
+                            self._config.retry_config.base_delay_ms,
+                            self._config.retry_config.max_delay_ms,
+                        )
+                    self._logger.warning(
+                        "Retryable status code, backing off",
+                        extra={
+                            "status": exc.status_code,
+                            "delay": delay,
+                            "attempt": attempt,
+                            "request_id": request_id,
+                        },
+                    )
+                    time.sleep(delay)
+                    continue
+                except httpx.TimeoutException as exc:
+                    typed_error: Exception = TimeoutError(
+                        "Request timed out.", cause=exc, request_id=request_id
+                    )
+                except httpx.ConnectError as exc:
+                    typed_error = APIConnectionError(
+                        "Connection failed.", cause=exc, request_id=request_id
+                    )
+                else:
+                    if isinstance(result, dict):
+                        rc = result.get("ResponseCode", "")
+                        if rc:
+                            span.set_attribute("mpesa.response_code", rc)
+                    return result
+
+                if attempt >= max_retries:
+                    raise typed_error
+                delay = calculate_backoff(
+                    attempt,
+                    self._config.retry_config.base_delay_ms,
+                    self._config.retry_config.max_delay_ms,
+                )
+                self._logger.warning(
+                    "Transport failure, backing off",
+                    extra={
+                        "delay": delay,
+                        "attempt": attempt,
+                        "request_id": request_id,
+                    },
+                )
+                time.sleep(delay)
+
+            raise MpesaAPIError("Request failed after retries.", request_id=request_id)
 
     def _post(self, endpoint_key: str, data: dict[str, Any] | list[Any]) -> dict[str, Any]:
         url = get_full_url(self._config.environment, ENDPOINTS[endpoint_key])

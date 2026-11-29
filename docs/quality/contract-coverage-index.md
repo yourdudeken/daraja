@@ -17,7 +17,7 @@ Evidence rules applied to every entry:
 1. Every payload/constraint is cited as `docs/daraja/v3/docs/<file>:<line>` or as a recorded decision ID/line in `specs/08-constraints-and-assumptions.md` (for example `D-05`, `D-06`, `D-12`, `OQ-03`) plus the AC that makes it testable.
 2. Official docs are source of truth only for what they explicitly state. Internal doc contradictions are recorded (for example `RequestRefID` vs `RequestRefId`, Tax Remittance `Command ID` vs `CommandID`) and are not resolved by inference.
 3. Where official docs are silent, no method/header/field is invented: Bill Manager `method` is `null` (`BillManager.md:217` requires `appKey` but states no method).
-4. Prohibited claims are listed in each fixture's `prohibited_inferences`: universal callback signature header/algorithm/secret, canonical callback HMAC scheme, `X-Idempotency-Key`, unstated HTTP methods, alias substitution, non-canonical IoT operations, official status for repository-derived IMSI V2, official label for the sixth balance part, and Tax Remittance canonical field set/production endpoint.
+4. Prohibited claims are listed in each fixture's `prohibited_inferences`: universal callback signature header/algorithm/secret, canonical callback HMAC scheme, the undocumented idempotency request header, unstated HTTP methods, alias substitution, non-canonical IoT operations, official status for repository-derived IMSI V2, official label for the sixth balance part, and Tax Remittance canonical field set/production endpoint.
 5. `IOT_MANAGE` is Python/legacy parity only (`D-06`, `AC-22`); it is never encoded as an official v3 IoT operation.
 6. IMSI V2 (`/imsi-lookup/v1/checkATI`, hashed-only) is marked **repository-derived**, not official (`specs/08-constraints-and-assumptions.md:29`, `:96`, `AC-47`).
 7. All values are synthetic: `SYNTHETIC_*` placeholders, non-routable `example.invalid` hosts, synthetic shortcodes, masked synthetic MSISDNs. No credential, production shortcode, customer MSISDN, or live host is encoded.
@@ -165,6 +165,6 @@ Every HIGH finding H-14 through H-22 remains **open**. This skeleton closes no r
 
 - No test names beyond the proposed homes in `plans/05-testing-strategy.md`; no file/line references to implemented tests because none were added here.
 - No pass/fail evidence, no coverage metrics, no CI results.
-- Offline static checks from `plans/05-testing-strategy.md` (`X-Idempotency-Key`, canonical callback HMAC header names, `as never`, legacy health keys, `../openapi/mpesa.yaml`, live hosts) are planned but not executed by this subagent.
+- Offline static checks from `plans/05-testing-strategy.md` (the undocumented idempotency request header, canonical callback HMAC header names, `as never`, legacy health keys, `../openapi/mpesa.yaml`, live hosts) are planned but not executed by this subagent.
 - Fixture parity across Python/TypeScript/MCP is structurally mirrored but has not been consumed by a cross-language test.
 - Release artifacts named in `plans/05-testing-strategy.md` (`docs/security/t4-review.md`, migration notes, release packet) are outside this skeleton.

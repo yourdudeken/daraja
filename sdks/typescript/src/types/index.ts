@@ -48,6 +48,13 @@ export interface MpesaConfig {
   webhookHeader?: string;
   webhookAlgorithm?: string;
   retryConfig?: RetryConfig;
+  /**
+   * Additive safety opt-in for money-moving POST retries. Defaults to `false`.
+   * Even when enabled, retries are limited to operations in `retryAllowlist`
+   * and remain subject to the operation's own dedupe identifier.
+   */
+  retryMoneyMovingPosts?: boolean;
+  retryAllowlist?: Partial<RetryAllowlistConfig>;
   timeout?: number;
   logging?: LoggingHook;
   logger?: Logger;
@@ -68,6 +75,8 @@ export type ResolvedConfig = MpesaConfig & {
   passkey: string;
   securityCredential: string;
   retryConfig: RetryConfig;
+  retryMoneyMovingPosts: boolean;
+  retryAllowlist: RetryAllowlistConfig;
   timeout: number;
   logging: LoggingHook;
   logger: Logger;
@@ -79,6 +88,15 @@ export interface RetryConfig {
   maxRetries: number;
   baseDelayMs: number;
   maxDelayMs: number;
+}
+
+/**
+ * Explicit retry opt-in. B2C is the only operation approved by `D-02`; its
+ * retries are keyed by the merchant-generated `OriginatorConversationID`.
+ */
+export interface RetryAllowlistConfig {
+  retryMoneyMovingPosts: boolean;
+  operations: readonly string[];
 }
 
 export interface Logger {

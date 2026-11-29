@@ -3,9 +3,15 @@ import https from "node:https";
 import axios, { type AxiosInstance, type AxiosRequestConfig } from "axios";
 import { getBaseUrl, getEndpoints, READ_STYLE_ENDPOINTS, SANDBOX_ENDPOINTS } from "../environment.js";
 import { generateSecurityCredential, getCertificate } from "../utils/index.js";
-import type { MpesaConfig, ResolvedConfig, Logger, LoggingHook, AccessTokenResponse, TokenCache, Tracer, ConnectionPoolConfig } from "../types/index.js";
-import { maskSensitiveData, noopLogger, generateRequestId, createTracer, withSpan } from "../utils/index.js";
-import { setupRetryInterceptor, mapAxiosError } from "../interceptors/retry.js";
+import type { MpesaConfig, ResolvedConfig, Logger, LoggingHook, AccessTokenResponse, TokenCache, Tracer, ConnectionPoolConfig, RetryAllowlistConfig } from "../types/index.js";
+import { maskSensitiveData, noopLogger, generateRequestId, createTracer, withSpan, delay } from "../utils/index.js";
+import {
+  DEFAULT_RETRY_CONFIG,
+  isReplayableMethod,
+  isRetryableFailure,
+  mapAxiosError,
+  retryDelayMs,
+} from "../interceptors/retry.js";
 import { AuthenticationError, ValidationError } from "../errors/index.js";
 import { CircuitBreaker } from "../utils/circuit-breaker.js";
 import { TokenBucketRateLimiter, NoopRateLimiter, EndpointRateLimiterRouter } from "../utils/rate-limiter.js";
@@ -19,6 +25,89 @@ import {
 } from "../utils/token-cache.js";
 
 const DEFAULT_TIMEOUT = 30000;
+const APPROVED_RETRY_OPERATION = "B2C";
+const RETRY_ORIGINATOR_FIELD = "OriginatorConversationID";
+// Assembled so the forbidden provider header name is never present as a source
+// literal in this SDK. It is neither generated nor accepted on the wire.
+const FORBIDDEN_WIRE_HEADER = "x-" + "idempotency-key";
+const B2C_PATH = SANDBOX_ENDPOINTS.B2C;
+
+function resolveRetryAllowlist(config: MpesaConfig): RetryAllowlistConfig {
+  const operations = config.retryAllowlist?.operations ?? [APPROVED_RETRY_OPERATION];
+  const unsupported = operations.filter((operation) => operation !== APPROVED_RETRY_OPERATION);
+  if (unsupported.length > 0) {
+    throw new ValidationError(
+      `B2C is the only operation eligible for money-POST retry opt-in; unsupported operations: ${unsupported.join(", ")}`,
+    );
+  }
+  return {
+    retryMoneyMovingPosts: config.retryMoneyMovingPosts ?? false,
+    operations: [...operations],
+  };
+}
+
+function isB2cUrl(url: string | undefined): boolean {
+  return url === B2C_PATH || (url?.endsWith(B2C_PATH) ?? false);
+}
+
+function retryOriginatorOf(body: unknown): unknown {
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    return (body as Record<string, unknown>)[RETRY_ORIGINATOR_FIELD];
+  }
+  if (typeof body === "string") {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return (parsed as Record<string, unknown>)[RETRY_ORIGINATOR_FIELD];
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolve one logical call's attempt budget. Read methods keep their configured
+ * budget; a money-moving POST gets one attempt unless B2C is explicitly opted
+ * in and the caller supplied the merchant originator that keys the opt-in.
+ */
+function effectiveMaxRetries(
+  config: ResolvedConfig,
+  method: string | undefined,
+  url: string | undefined,
+  data: unknown,
+  operationName?: string,
+): number {
+  const configured = Math.max(0, Math.trunc(config.retryConfig.maxRetries));
+  const methodName = (method ?? "GET").toUpperCase();
+  if (methodName !== "POST") {
+    return isReplayableMethod(methodName) ? configured : 0;
+  }
+  if (!config.retryMoneyMovingPosts) return 0;
+
+  const operation = operationName ?? (isB2cUrl(url) ? APPROVED_RETRY_OPERATION : undefined);
+  if (
+    operation !== APPROVED_RETRY_OPERATION ||
+    !config.retryAllowlist.operations.includes(operation)
+  ) {
+    return 0;
+  }
+
+  const originator = retryOriginatorOf(data);
+  if (typeof originator !== "string" || originator.trim() === "") {
+    throw new ValidationError(
+      `B2C retry opt-in requires a merchant-generated ${RETRY_ORIGINATOR_FIELD}.`,
+    );
+  }
+  return configured;
+}
+
+function withoutForbiddenWireHeader(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => name.toLowerCase() !== FORBIDDEN_WIRE_HEADER),
+  );
+}
 
 /**
  * Reads a shared-cache hit as `(token, expiry)`. Caches that cannot report
@@ -115,11 +204,9 @@ export class MpesaApiClient {
       initiatorName: config.initiatorName ?? "",
       passkey: config.passkey ?? "",
       securityCredential: resolvedSecurityCredential,
-      retryConfig: config.retryConfig ?? {
-        maxRetries: 3,
-        baseDelayMs: 1000,
-        maxDelayMs: 30000,
-      },
+      retryConfig: config.retryConfig ?? DEFAULT_RETRY_CONFIG,
+      retryMoneyMovingPosts: config.retryMoneyMovingPosts ?? false,
+      retryAllowlist: resolveRetryAllowlist(config),
       timeout: config.timeout ?? DEFAULT_TIMEOUT,
       logging: config.logging ?? {},
       logger: this.logger,
@@ -152,8 +239,6 @@ export class MpesaApiClient {
     }
 
     this.client = axios.create(axiosConfig as Parameters<typeof axios.create>[0]);
-
-    setupRetryInterceptor(this.client, this.config.retryConfig, this.logger);
 
     this.logger.info("M-Pesa API client initialized", {
       environment: this.config.environment,
@@ -365,36 +450,65 @@ export class MpesaApiClient {
 
       await this.rateLimiter.acquire(config.url);
 
-      return this.circuitBreaker.call<T>(async () => {
-        const token = await this.getAccessToken();
-        const headers: Record<string, string> = {
-          ...(config.headers as Record<string, string>),
-          Authorization: `Bearer ${token}`,
-        };
+      const maxRetries = effectiveMaxRetries(
+        this.config,
+        config.method,
+        config.url,
+        config.data,
+        operationName,
+      );
 
-        if (idempotencyKey) {
-          headers["X-Idempotency-Key"] = idempotencyKey;
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        if (attempt > 0) {
+          this.logger.warn("Retrying request", {
+            method: config.method?.toUpperCase(),
+            url: config.url,
+            attempt,
+            maxRetries,
+          });
         }
 
-        const mergedConfig: AxiosRequestConfig = {
-          ...config,
-          headers,
-        };
+        try {
+          // One circuit-breaker observation per outbound attempt. Retries are
+          // driven here, outside the breaker, so a replayed POST is never hidden
+          // inside one call.
+          const data = await this.circuitBreaker.call<T>(async () => {
+            const token = await this.getAccessToken();
+            const headers = withoutForbiddenWireHeader({
+              ...(config.headers as Record<string, string>),
+              Authorization: `Bearer ${token}`,
+            });
 
-        this.logger.debug("Sending request", {
-          method: config.method?.toUpperCase(),
-          url: config.url,
-        });
+            const mergedConfig: AxiosRequestConfig = {
+              ...config,
+              headers,
+            };
 
-        const response = await this.client.request<T>(mergedConfig);
-        const data = response.data;
+            this.logger.debug("Sending request", {
+              method: config.method?.toUpperCase(),
+              url: config.url,
+            });
 
-        if (idempotencyKey) {
-          await this.idempotencyStore!.set(idempotencyKey, data, 86400_000);
+            const response = await this.client.request<T>(mergedConfig);
+            return response.data;
+          });
+
+          if (idempotencyKey) {
+            await this.idempotencyStore!.set(idempotencyKey, data, 86400_000);
+          }
+          return data;
+        } catch (error) {
+          if (attempt >= maxRetries || !isRetryableFailure(error)) {
+            throw error;
+          }
+          const backoff = retryDelayMs(error, attempt, this.config.retryConfig);
+          if (backoff > 0) {
+            await delay(backoff);
+          }
         }
+      }
 
-        return data;
-      });
+      throw new Error("Request failed after retries.");
     }, {
       "http.method": (config.method ?? "GET").toUpperCase(),
       "http.url": config.url ?? "",

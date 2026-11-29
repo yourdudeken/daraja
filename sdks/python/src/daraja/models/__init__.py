@@ -46,6 +46,30 @@ class ConnectionPoolConfig(BaseModel):
     keepalive_expiry: float = 30.0
 
 
+class RetryAllowlistConfig(BaseModel):
+    """Explicit retry opt-in.
+
+    `retry_money_moving_posts` gates the whole opt-in and defaults to disabled.
+    `operations` is deliberately narrow: B2C is the only currently approved
+    operation, and its retries are keyed by the merchant-generated
+    `OriginatorConversationID` of each request.
+    """
+
+    retry_money_moving_posts: bool = False
+    operations: frozenset[str] = Field(default_factory=lambda: frozenset({"B2C"}))
+
+    @field_validator("operations")
+    @classmethod
+    def _only_b2c(cls, value: frozenset[str]) -> frozenset[str]:
+        unsupported = value - {"B2C"}
+        if unsupported:
+            raise ValueError(
+                "B2C is the only operation eligible for money-POST retry opt-in; "
+                f"unsupported operations: {sorted(unsupported)}"
+            )
+        return value
+
+
 class MpesaConfig(BaseModel):
     model_config = {"arbitrary_types_allowed": True}
 
@@ -63,6 +87,8 @@ class MpesaConfig(BaseModel):
     timeout: int = 30
     max_retries: int | None = None
     retry_config: RetryConfig = RetryConfig()
+    retry_money_moving_posts: bool = False
+    retry_allowlist: RetryAllowlistConfig = RetryAllowlistConfig()
     circuit_breaker_config: dict[str, Any] | None = None
     rate_limiter_config: dict[str, Any] | None = None
     enable_idempotency: bool = True

@@ -22,6 +22,7 @@ export class B2CService {
     return this.client.post<B2CResponse>(
       this.client.getEndpoint("B2C"),
       payload,
+      "B2C",
     );
   }
 

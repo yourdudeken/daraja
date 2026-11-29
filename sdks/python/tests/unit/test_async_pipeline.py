@@ -73,7 +73,7 @@ async def test_async_successful_post():
 
 @pytest.mark.anyio
 @respx.mock
-async def test_async_retryable_status_code_retries():
+async def test_async_money_post_transient_status_is_not_retried_by_default():
     _mock_auth(respx)
     route = respx.post(f"{BASE_URL}/mpesa/stkpush/v1/processrequest")
     route.side_effect = [
@@ -82,19 +82,19 @@ async def test_async_retryable_status_code_retries():
     ]
     client = AsyncMpesa(make_config())
     try:
-        result = await client.stk_push({
-            "BusinessShortCode": 174379,
-            "TransactionType": "CustomerPayBillOnline",
-            "Amount": 1,
-            "PartyA": 254708374149,
-            "PartyB": 174379,
-            "PhoneNumber": 254708374149,
-            "CallBackURL": "https://example.com/cb",
-            "AccountReference": "ref",
-            "TransactionDesc": "desc",
-        })
-        assert result.ResponseCode == "0"
-        assert route.call_count == 2
+        with pytest.raises(MpesaAPIError):
+            await client.stk_push({
+                "BusinessShortCode": 174379,
+                "TransactionType": "CustomerPayBillOnline",
+                "Amount": 1,
+                "PartyA": 254708374149,
+                "PartyB": 174379,
+                "PhoneNumber": 254708374149,
+                "CallBackURL": "https://example.com/cb",
+                "AccountReference": "ref",
+                "TransactionDesc": "desc",
+            })
+        assert route.call_count == 1
     finally:
         await client.close()
 
