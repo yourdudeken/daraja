@@ -1,8 +1,12 @@
 # ruff: noqa: E402
 import base64
+import binascii
 import random
+import re
 from datetime import datetime
 from typing import Any
+
+from daraja.exceptions import ValidationError
 
 
 def generate_timestamp() -> str:
@@ -12,6 +16,53 @@ def generate_timestamp() -> str:
 def generate_password(shortcode: int | str, passkey: str, timestamp: str) -> str:
     to_encode = f"{shortcode}{passkey}{timestamp}"
     return base64.b64encode(to_encode.encode()).decode()
+
+
+def resolve_stk_auth_values(
+    shortcode: int | str,
+    password: str | None,
+    timestamp: str | None,
+    passkey: str | None,
+) -> tuple[str, str]:
+    """Resolve and validate STK Password/Timestamp before any HTTP attempt.
+
+    Empty values are the existing sentinel for generation. Explicit values are
+    an approved alternative to a configured passkey; they must still be
+    structurally consistent. When a passkey is available, exact derivation is
+    enforced. Error messages never include secret material.
+    """
+    supplied_password = (password or "").strip()
+    supplied_timestamp = (timestamp or "").strip()
+    configured_passkey = (passkey or "").strip()
+
+    if bool(supplied_password) != bool(supplied_timestamp):
+        raise ValidationError("STK Password and Timestamp must be provided together")
+
+    if not supplied_password and not supplied_timestamp:
+        if not configured_passkey:
+            raise ValidationError("STK passkey or explicit Password and Timestamp are required")
+        generated_timestamp = generate_timestamp()
+        supplied_password = generate_password(shortcode, configured_passkey, generated_timestamp)
+        supplied_timestamp = generated_timestamp
+
+    if not re.fullmatch(r"\d{14}", supplied_timestamp):
+        raise ValidationError("STK Timestamp must be 14 digits")
+
+    try:
+        decoded_bytes = base64.b64decode(supplied_password, validate=True)
+        decoded = decoded_bytes.decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        raise ValidationError("STK Password must be valid base64") from None
+
+    prefix = str(shortcode)
+    if not decoded.startswith(prefix) or not decoded.endswith(supplied_timestamp):
+        raise ValidationError("STK Password is inconsistent with BusinessShortCode/Timestamp")
+    middle = decoded[len(prefix) : len(decoded) - len(supplied_timestamp)]
+    if not middle:
+        raise ValidationError("STK Password is inconsistent with BusinessShortCode/Timestamp")
+    if configured_passkey and decoded != f"{shortcode}{configured_passkey}{supplied_timestamp}":
+        raise ValidationError("STK Password is inconsistent with the configured passkey")
+    return supplied_password, supplied_timestamp
 
 
 def generate_security_credential(password: str, cert_path: str) -> str:

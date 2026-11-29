@@ -86,8 +86,7 @@ from daraja.services import _validate_phone, _validate_shortcode
 from daraja.utils import (
     calculate_backoff,
     create_tracer,
-    generate_password,
-    generate_timestamp,
+    resolve_stk_auth_values,
     scrub_secrets,
     with_span,
 )
@@ -656,24 +655,28 @@ class AsyncMpesa:
     async def stk_push(self, request: STKPushRequest | dict[str, Any]) -> STKPushResponse:
         if isinstance(request, dict):
             request = STKPushRequest(**request)
-        if not request.Password and self._config.passkey:
-            timestamp = request.Timestamp or generate_timestamp()
-            request.Password = generate_password(
-                request.BusinessShortCode, self._config.passkey, timestamp
-            )
-            request.Timestamp = timestamp
+        password, timestamp = resolve_stk_auth_values(
+            request.BusinessShortCode,
+            request.Password,
+            request.Timestamp,
+            self._config.passkey,
+        )
+        request.Password = password
+        request.Timestamp = timestamp
         result = await self._post("STK_PUSH", request.model_dump())
         return STKPushResponse(**result)
 
     async def stk_query(self, request: STKQueryRequest | dict[str, Any]) -> STKQueryResponse:
         if isinstance(request, dict):
             request = STKQueryRequest(**request)
-        if not request.Password and self._config.passkey:
-            timestamp = request.Timestamp or generate_timestamp()
-            request.Password = generate_password(
-                request.BusinessShortCode, self._config.passkey, timestamp
-            )
-            request.Timestamp = timestamp
+        password, timestamp = resolve_stk_auth_values(
+            request.BusinessShortCode,
+            request.Password,
+            request.Timestamp,
+            self._config.passkey,
+        )
+        request.Password = password
+        request.Timestamp = timestamp
         result = await self._post("STK_QUERY", request.model_dump())
         return STKQueryResponse(**result)
 

@@ -145,7 +145,7 @@ Each row above remains **open until the named AC regression is verified in this 
 
 ## 8. Residual risks and release gates
 
-All gates below are named in `plans/00-overview.md:181-194`. Status reflects this build step only: this artifact exists; implementation/verification evidence is not yet recorded here.
+All gates below are named in `plans/00-overview.md:181-194`. Status reflects build progress to date: C0, M1, and M2 C2.1-C2.2 implementation/verification evidence is recorded in `docs/quality/build-log.md`; later milestones remain pending.
 
 | Gate | Residual risk / required evidence | Status in this step | Owner / evidence target |
 |---|---|---|---|

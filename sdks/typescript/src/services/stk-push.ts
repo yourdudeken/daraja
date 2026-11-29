@@ -1,6 +1,5 @@
 import { MpesaApiClient } from "../client/client.js";
-import { generatePassword, generateTimestamp, Validation } from "../utils/index.js";
-import { ValidationError } from "../errors/index.js";
+import { resolveStkAuthValues, Validation } from "../utils/index.js";
 import type {
   STKPushRequest,
   STKPushResponse,
@@ -20,12 +19,6 @@ export class STKPushService {
   constructor(private readonly client: MpesaApiClient) {}
 
   async initiate(request: STKPushRequest): Promise<STKPushResponse> {
-    const passkey = this.client.getConfig().passkey;
-
-    if (!passkey) {
-      throw new ValidationError("Passkey is required for STK Push.");
-    }
-
     Validation.positiveNumber(request.BusinessShortCode, "BusinessShortCode");
     Validation.oneOf(request.TransactionType, "TransactionType", VALID_TRANSACTION_TYPES);
     Validation.amount(request.Amount, "Amount");
@@ -36,17 +29,17 @@ export class STKPushService {
     Validation.maxLength(request.AccountReference, "AccountReference", 12);
     Validation.maxLength(request.TransactionDesc, "TransactionDesc", 13);
 
-    const timestamp = request.Timestamp || generateTimestamp();
-    const password = request.Password || generatePassword(
+    const auth = resolveStkAuthValues(
       request.BusinessShortCode,
-      passkey,
-      timestamp,
+      request.Password,
+      request.Timestamp,
+      this.client.getConfig().passkey,
     );
 
     const payload: STKPushRequest = {
       ...request,
-      Password: password,
-      Timestamp: timestamp,
+      Password: auth.Password,
+      Timestamp: auth.Timestamp,
     };
 
     return this.client.post<STKPushResponse>(
@@ -56,22 +49,17 @@ export class STKPushService {
   }
 
   async query(request: STKQueryRequest): Promise<STKQueryResponse> {
-    const passkey = this.client.getConfig().passkey;
-    if (!passkey) {
-      throw new ValidationError("Passkey is required for STK Query.");
-    }
-
-    const timestamp = request.Timestamp || generateTimestamp();
-    const password = request.Password || generatePassword(
+    const auth = resolveStkAuthValues(
       request.BusinessShortCode,
-      passkey,
-      timestamp,
+      request.Password,
+      request.Timestamp,
+      this.client.getConfig().passkey,
     );
 
     const payload: STKQueryRequest = {
       ...request,
-      Password: password,
-      Timestamp: timestamp,
+      Password: auth.Password,
+      Timestamp: auth.Timestamp,
     };
 
     return this.client.post<STKQueryResponse>(

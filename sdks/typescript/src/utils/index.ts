@@ -24,6 +24,59 @@ export function generatePassword(
   return Buffer.from(toEncode).toString("base64");
 }
 
+/**
+ * Resolve STK Password/Timestamp before any HTTP attempt. Empty values remain
+ * the generation sentinel; explicit values are allowed without a passkey but
+ * must still be structurally consistent. Errors name fields only, never values.
+ */
+export function resolveStkAuthValues(
+  shortcode: number | string,
+  password: string | undefined,
+  timestamp: string | undefined,
+  passkey: string | undefined,
+): { Password: string; Timestamp: string } {
+  let suppliedPassword = (password ?? "").trim();
+  let suppliedTimestamp = (timestamp ?? "").trim();
+  const configuredPasskey = (passkey ?? "").trim();
+
+  if (Boolean(suppliedPassword) !== Boolean(suppliedTimestamp)) {
+    throw new ValidationError("STK Password and Timestamp must be provided together");
+  }
+
+  if (!suppliedPassword && !suppliedTimestamp) {
+    if (!configuredPasskey) {
+      throw new ValidationError("STK passkey or explicit Password and Timestamp are required");
+    }
+    const generatedTimestamp = generateTimestamp();
+    suppliedPassword = generatePassword(shortcode, configuredPasskey, generatedTimestamp);
+    suppliedTimestamp = generatedTimestamp;
+  }
+
+  if (!/^\d{14}$/.test(suppliedTimestamp)) {
+    throw new ValidationError("STK Timestamp must be 14 digits");
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(suppliedPassword)) {
+    throw new ValidationError("STK Password must be valid base64");
+  }
+  const decodedBytes = Buffer.from(suppliedPassword, "base64");
+  if (decodedBytes.toString("base64") !== suppliedPassword) {
+    throw new ValidationError("STK Password must be valid base64");
+  }
+  const decoded = decodedBytes.toString("utf8");
+  const prefix = String(shortcode);
+  if (!decoded.startsWith(prefix) || !decoded.endsWith(suppliedTimestamp)) {
+    throw new ValidationError("STK Password is inconsistent with BusinessShortCode/Timestamp");
+  }
+  const middle = decoded.slice(prefix.length, decoded.length - suppliedTimestamp.length);
+  if (!middle) {
+    throw new ValidationError("STK Password is inconsistent with BusinessShortCode/Timestamp");
+  }
+  if (configuredPasskey && decoded !== `${shortcode}${configuredPasskey}${suppliedTimestamp}`) {
+    throw new ValidationError("STK Password is inconsistent with the configured passkey");
+  }
+  return { Password: suppliedPassword, Timestamp: suppliedTimestamp };
+}
+
 export function generateSecurityCredential(
   password: string,
   certificate: string,
