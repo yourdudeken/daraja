@@ -1,4 +1,9 @@
-import type { WebhookManager, WebhookEvent } from "../webhooks/index.js";
+import type {
+  WebhookManager,
+  WebhookEvent,
+  WebhookVerificationContext,
+} from "../webhooks/index.js";
+import { WebhookVerificationError } from "../errors/index.js";
 import type { MpesaApiClient } from "../client/client.js";
 import { VERSION } from "../environment.js";
 
@@ -7,8 +12,21 @@ export interface FastifyMpesaWebhookOptions {
   path?: string;
   verifySignature?: boolean;
   secret?: string;
+  header?: string;
+  algorithm?: string;
   mpesaClient?: MpesaApiClient;
   healthPath?: string;
+}
+
+function readHeader(headers: unknown, name?: string): string | undefined {
+  if (!name || !headers || typeof headers !== "object") return undefined;
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== target) continue;
+    if (Array.isArray(value)) return value[0] === undefined ? undefined : String(value[0]);
+    return value === undefined || value === null ? undefined : String(value);
+  }
+  return undefined;
 }
 
 export function createFastifyPlugin(
@@ -16,21 +34,10 @@ export function createFastifyPlugin(
 ): (fastify: any) => Promise<void> {
   const healthPath = options.healthPath ?? "/mpesa/health";
 
-  // Verification is on when requested explicitly, when the manager is
-  // verification-enabled, when the manager holds a secret, or when a secret is
-  // supplied. It is NEVER silently skipped: requesting it without an effective
-  // secret fails at construction. A configured manager is honoured so a secret
-  // that only lives on the manager can never be bypassed by default options.
-  const managerConfigured =
-    options.webhookManager.isVerificationEnabled || options.webhookManager.hasSecret;
+  // Verification is an internal SDK policy and remains enabled by default.
+  // An explicit opt-out is the only way to bypass this boundary.
   const verify =
-    options.verifySignature ?? (managerConfigured || options.secret !== undefined);
-  const hasEffectiveSecret = options.secret !== undefined || options.webhookManager.hasSecret;
-  if (verify && !hasEffectiveSecret) {
-    throw new Error(
-      "createFastifyPlugin: signature verification requires a secret; refusing to start with verification silently disabled. Pass verifySignature: false to explicitly disable it.",
-    );
-  }
+    options.verifySignature ?? options.webhookManager.isVerificationEnabled ?? true;
 
   return async (fastify: any) => {
     const path = options.path ?? "/mpesa/webhook";
@@ -60,20 +67,23 @@ export function createFastifyPlugin(
     fastify.post(path, async (request: any, reply: any) => {
       const body = request.body;
 
+      let context: WebhookVerificationContext | undefined;
       if (verify) {
-        const signature = request.headers["x-mpesa-signature"] as string | undefined;
-        if (!signature) {
-          return reply.status(401).send({ error: "Missing signature" });
-        }
-        // Fail closed: verify over the raw bytes only.
-        const rawBody = typeof request.rawBody === "string" ? request.rawBody : undefined;
-        if (!rawBody) {
-          return reply
-            .status(401)
-            .send({ error: "Raw request body unavailable for signature verification" });
-        }
-        if (!options.webhookManager.verifyRawBody(rawBody, signature, options.secret)) {
-          return reply.status(401).send({ error: "Invalid signature" });
+        // Fail closed over raw bytes only; never re-serialize the parsed body.
+        context = {
+          rawBody: typeof request.rawBody === "string" ? request.rawBody : "",
+          checkValue: readHeader(request.headers, options.header ?? options.webhookManager.checkValueHeader) ?? "",
+          secret: options.secret,
+          header: options.header,
+          algorithm: options.algorithm,
+        };
+        try {
+          options.webhookManager.verifyWebhookRequest(context);
+        } catch (error) {
+          if (error instanceof WebhookVerificationError) {
+            return reply.status(401).send({ error: "Webhook authenticity verification failed" });
+          }
+          throw error;
         }
       }
 
@@ -116,7 +126,9 @@ export function createFastifyPlugin(
         return reply.status(400).send({ error: "Unknown webhook event type" });
       }
 
-      await options.webhookManager.handleEvent(event);
+      // Verification (or an explicit opt-out) already happened at this
+      // ingress point; dispatch only through the admitted-event path.
+      await options.webhookManager.dispatchVerifiedEvent(event);
       return reply.status(200).send({ received: true });
     });
   };

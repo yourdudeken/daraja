@@ -62,4 +62,24 @@ describe("Mpesa facade", () => {
     expect(mpesa.b2cHakikisha).toBeInstanceOf(B2CHakikishaService);
     expect(mpesa.webhooks).toBeInstanceOf(WebhookManager);
   });
+
+  it("enables callback verification by default without a configured policy", () => {
+    const mpesa = new Mpesa({ consumerKey: "key", consumerSecret: "secret" });
+    expect(mpesa.webhooks.isVerificationEnabled).toBe(true);
+    expect(mpesa.webhooks.hasCompletePolicy).toBe(false);
+  });
+
+  it("wires an explicit internal callback policy into the webhook manager", () => {
+    const mpesa = new Mpesa({
+      consumerKey: "key",
+      consumerSecret: "secret",
+      webhookSecret: "synthetic-secret",
+      webhookHeader: "x-internal-callback-check",
+      webhookAlgorithm: "hmac-sha256",
+    });
+    expect(mpesa.webhooks.isVerificationEnabled).toBe(true);
+    expect(mpesa.webhooks.hasCompletePolicy).toBe(true);
+    expect(mpesa.webhooks.checkValueHeader).toBe("x-internal-callback-check");
+    expect(mpesa.webhooks.configuredAlgorithm).toBe("hmac-sha256");
+  });
 });

@@ -68,6 +68,10 @@ import {
 } from "../../src/utils/tracing.js";
 import { MpesaApiClient } from "../../src/client/client.js";
 
+// POSIX mode bits and unprivileged symlinks are not portable to Windows; CI
+// still exercises these checks on Linux, where the contracts are meaningful.
+const posixIt = it.skipIf(process.platform === "win32");
+
 describe("Utils", () => {
   describe("generateTimestamp", () => {
     it("should generate a 14-digit timestamp", () => {
@@ -338,7 +342,7 @@ describe("EncryptedTokenStore", () => {
     }).toThrow();
   });
 
-  it("keeps a v1 backup when migrating", () => {
+  posixIt("keeps a v1 backup when migrating", () => {
     const filePath = join(dir, "token.json");
     writeLegacyFile(filePath, "legacy-token", new Date(Date.now() + 3600_000), "secret-key");
     const original = readFileSync(filePath, "utf8");
@@ -379,7 +383,7 @@ describe("EncryptedTokenStore", () => {
     expect(readFileSync(backupPath, "utf8")).toBe("previous backup");
   });
 
-  it("still migrates when the backup write fails with EEXIST", () => {
+  posixIt("still migrates when the backup write fails with EEXIST", () => {
     const filePath = join(dir, "token.json");
     writeLegacyFile(filePath, "legacy-token", new Date(Date.now() + 3600_000), "secret-key");
     // A dangling symlink is invisible to existsSync but makes the exclusive
@@ -416,7 +420,7 @@ describe("EncryptedTokenStore", () => {
     expect(store.load()).toBeNull();
   });
 
-  it("replaces the token file instead of rewriting it in place", () => {
+  posixIt("replaces the token file instead of rewriting it in place", () => {
     const filePath = join(dir, "token.json");
     const store = new EncryptedTokenStore({ filePath, encryptionKey: "secret-key" });
     const expiresAt = new Date(Date.now() + 3600_000);

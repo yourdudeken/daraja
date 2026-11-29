@@ -9,13 +9,20 @@ from daraja.middleware.django import create_django_health_view, create_django_vi
 from daraja.middleware.flask import create_flask_blueprint
 from daraja.webhooks import WebhookManager
 
+CHECK_HEADER = "x-internal-callback-check"
+ALGORITHM = "hmac-sha256"
+SECRET = "secret"
+
 
 class RecordingManager(WebhookManager):
     def __init__(self):
-        super().__init__()
+        super().__init__(verify_signature=False)
         self.emitted = []
 
-    def emit(self, event_type, payload):
+    def emit(self, event_type, payload, context=None):
+        self.emitted.append((event_type, payload))
+
+    def dispatch_verified_event(self, event_type, payload):
         self.emitted.append((event_type, payload))
 
 
@@ -395,7 +402,7 @@ class TestDjangoMiddleware:
     def test_missing_signature_returns_401(self):
         self._configure_django()
         manager = RecordingManager()
-        view = create_django_view(manager, secret="secret")
+        view = create_django_view(manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM)
 
         class FakeRequest:
             method = "POST"
@@ -410,14 +417,14 @@ class TestDjangoMiddleware:
     def test_invalid_signature_returns_401(self):
         self._configure_django()
         manager = RecordingManager()
-        view = create_django_view(manager, secret="secret")
+        view = create_django_view(manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM)
 
         class FakeRequest:
             method = "POST"
             body = json.dumps(_stk_body()).encode()
 
             def __init__(self):
-                self.headers = {"x-mpesa-signature": "wrong"}
+                self.headers = {CHECK_HEADER: "wrong"}
 
         resp = view(FakeRequest())
         assert resp.status_code == 401
@@ -425,7 +432,7 @@ class TestDjangoMiddleware:
     def test_valid_signature_passes(self):
         self._configure_django()
         manager = RecordingManager()
-        view = create_django_view(manager, secret="secret")
+        view = create_django_view(manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM)
         payload = _stk_body()
         signature = _sign(payload, "secret")
 
@@ -434,7 +441,7 @@ class TestDjangoMiddleware:
             body = json.dumps(payload).encode()
 
             def __init__(self):
-                self.headers = {"x-mpesa-signature": signature}
+                self.headers = {CHECK_HEADER: signature}
 
         resp = view(FakeRequest())
         assert resp.status_code == 200
@@ -513,7 +520,11 @@ class TestFlaskMiddleware:
 
         manager = RecordingManager()
         app = Flask(__name__)
-        app.register_blueprint(create_flask_blueprint(manager, secret="secret"))
+        app.register_blueprint(
+            create_flask_blueprint(
+                manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM
+            )
+        )
 
         with app.test_client() as client:
             resp = client.post("/mpesa/webhook", json=_stk_body())
@@ -524,7 +535,11 @@ class TestFlaskMiddleware:
 
         manager = RecordingManager()
         app = Flask(__name__)
-        app.register_blueprint(create_flask_blueprint(manager, secret="secret"))
+        app.register_blueprint(
+            create_flask_blueprint(
+                manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM
+            )
+        )
         body = _stk_body()
         signature = _sign(body, "secret")
 
@@ -533,7 +548,7 @@ class TestFlaskMiddleware:
                 "/mpesa/webhook",
                 data=json.dumps(body),
                 content_type="application/json",
-                headers={"x-mpesa-signature": signature},
+                headers={CHECK_HEADER: signature},
             )
         assert resp.status_code == 200
         assert manager.emitted[0][0] == "stk:callback"

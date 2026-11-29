@@ -3,7 +3,7 @@ import logging
 from decimal import Decimal
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 
 @runtime_checkable
@@ -56,6 +56,10 @@ class MpesaConfig(BaseModel):
     initiator_name: str | None = None
     initiator_password: str | None = None
     security_credential: str | None = None
+    verify_webhook_signature: bool = True
+    webhook_secret: str | None = None
+    webhook_header: str | None = None
+    webhook_algorithm: str | None = None
     timeout: int = 30
     max_retries: int | None = None
     retry_config: RetryConfig = RetryConfig()
@@ -189,7 +193,7 @@ class C2BValidationResponse(BaseModel):
 
 
 class B2CRequest(BaseModel):
-    OriginatorConversationID: str | None = None
+    OriginatorConversationID: str = Field(min_length=1)
     InitiatorName: str
     SecurityCredential: str
     CommandID: Literal["SalaryPayment", "BusinessPayment", "PromotionPayment"]
@@ -197,9 +201,16 @@ class B2CRequest(BaseModel):
     PartyA: int
     PartyB: int
     Remarks: str = Field(min_length=2, max_length=100)
-    QueueTimeOutURL: str
+    QueueTimeOutURL: str = Field(min_length=1)
     ResultURL: str
     Occassion: str | None = Field(default=None, max_length=100)
+
+    @field_validator("OriginatorConversationID", "QueueTimeOutURL")
+    @classmethod
+    def _non_empty_b2c_field(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must be a non-empty string")
+        return value
 
 
 class B2CResponse(BaseModel):

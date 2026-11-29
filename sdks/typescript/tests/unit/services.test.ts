@@ -151,6 +151,35 @@ describe("B2CService", () => {
     ).rejects.toThrow(ValidationError);
   });
 
+  it("requires and serializes the B2C originator and queue timeout field", async () => {
+    const client = createFakeClient();
+    const service = new B2CService(client);
+    await expect(
+      service.send(baseRequest({ OriginatorConversationID: undefined as unknown as string })),
+    ).rejects.toThrow(ValidationError);
+    await expect(
+      service.send(baseRequest({ OriginatorConversationID: "   " })),
+    ).rejects.toThrow(ValidationError);
+    await expect(
+      service.send(baseRequest({ QueueTimeOutURL: "" })),
+    ).rejects.toThrow(ValidationError);
+    expect(client.post).not.toHaveBeenCalled();
+
+    await service.send(
+      baseRequest({
+        OriginatorConversationID: " merchant-generated-id ",
+        QueueTimeOutURL: " https://example.com/queue ",
+      }),
+    );
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/B2C",
+      expect.objectContaining({
+        OriginatorConversationID: " merchant-generated-id ",
+        QueueTimeOutURL: " https://example.com/queue ",
+      }),
+    );
+  });
+
   it("send injects security credential and initiator", async () => {
     const client = createFakeClient();
     const service = new B2CService(client);

@@ -411,7 +411,7 @@ export class PersistentWebhookRetryQueue {
       const newAttempts = row.attempts + 1;
 
       try {
-        await this.webhookManager.handleEvent({
+        await this.webhookManager.dispatchVerifiedEvent({
           type: row.event,
           payload: JSON.parse(row.payload),
         } as unknown as WebhookEvent);

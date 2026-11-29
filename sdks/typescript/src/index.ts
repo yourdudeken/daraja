@@ -84,6 +84,10 @@ export class Mpesa {
     this.b2cHakikisha = new B2CHakikishaService(this.client);
     this.webhooks = new WebhookManager({
       passkey: config.passkey,
+      secret: config.webhookSecret,
+      header: config.webhookHeader,
+      algorithm: config.webhookAlgorithm,
+      verifySignature: config.verifyWebhookSignature ?? true,
     });
   }
 }

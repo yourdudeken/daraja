@@ -126,6 +126,7 @@ from daraja.utils.token_cache import (
     read_shared_entry,
 )
 from daraja.utils.tracing import Tracer as Tracer
+from daraja.webhooks import WebhookManager
 
 if TYPE_CHECKING:
     from daraja.services import (
@@ -265,6 +266,12 @@ class Mpesa:
 
         self._config = config
         self._logger = _get_logger(config.logger)
+        self._webhooks = WebhookManager(
+            secret=config.webhook_secret,
+            header=config.webhook_header,
+            algorithm=config.webhook_algorithm,
+            verify_signature=config.verify_webhook_signature,
+        )
         self._tracer = config.tracer if config.tracer is not None else create_tracer(self._logger)
         self._idempotency_store: IdempotencyStore | None = (
             config.idempotency_store
@@ -668,6 +675,11 @@ class Mpesa:
             request = DynamicQRRequest(**request)
         result = self._post("DYNAMIC_QR", request.model_dump())
         return DynamicQRResponse(**result)
+
+    @property
+    def webhooks(self) -> WebhookManager:
+        """Shared callback manager configured from ``MpesaConfig``."""
+        return self._webhooks
 
     @property
     def stk_push_service(self) -> STKPushService:

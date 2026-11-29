@@ -7,6 +7,7 @@ import type {
   C2BValidationResponse,
   MpesaResult,
 } from "../types/index.js";
+import { WebhookVerificationError } from "../errors/index.js";
 import { STKPushService } from "../services/stk-push.js";
 import { B2CService } from "../services/b2c.js";
 import { C2BService } from "../services/c2b.js";
@@ -27,44 +28,126 @@ export type WebhookEvent =
 
 export type WebhookHandler = (event: WebhookEvent) => unknown | Promise<unknown>;
 
+/**
+ * Context supplied by a trusted entry point after capturing raw request bytes.
+ * Overrides let middleware provide a policy that is explicit at that boundary;
+ * the manager's own configured values are the default source.
+ */
+export interface WebhookVerificationContext {
+  rawBody: string;
+  checkValue: string;
+  secret?: string;
+  header?: string;
+  algorithm?: string;
+}
+
 export interface WebhookManagerOptions {
   /** STK Push passkey (kept for backwards compatibility; not used for verification). */
   passkey?: string;
-  /** Shared secret used to verify incoming webhook signatures. */
+  /** Secret for the integrator's internal callback-authenticity policy. */
   secret?: string;
-  /** Enable HMAC verification. Requires {@link WebhookManagerOptions.secret}. */
+  /** Header name from which the check value is read. Never assumed by the SDK. */
+  header?: string;
+  /** Algorithm identifier for the internal policy. Never claimed as provider-native. */
+  algorithm?: string;
+  /** Enable callback authenticity verification. Enabled by default. */
   verifySignature?: boolean;
+}
+
+const SUPPORTED_ALGORITHMS = new Set(["hmac-sha256"]);
+
+function normalizeNonEmpty(value: string | undefined): string | undefined {
+  const normalized = value?.trim();
+  return normalized ? normalized : undefined;
+}
+
+function normalizeAlgorithm(algorithm: string | undefined): string | undefined {
+  return normalizeNonEmpty(algorithm)?.toLowerCase();
+}
+
+function verificationError(message: string): WebhookVerificationError {
+  return new WebhookVerificationError(message, { statusCode: 401 });
 }
 
 export class WebhookManager {
   private handlers = new Map<string, WebhookHandler[]>();
   private readonly secret?: string;
+  private readonly header?: string;
+  private readonly algorithm?: string;
   private readonly verificationEnabled: boolean;
 
   constructor(options?: WebhookManagerOptions) {
-    this.secret = options?.secret;
-    this.verificationEnabled = options?.verifySignature ?? false;
-    // Fail closed: enabling verification without a secret previously produced
-    // no verification at all and no warning. Refuse to construct.
-    if (this.verificationEnabled && !this.secret) {
-      throw new Error(
-        "WebhookManager: verifySignature requires a secret; refusing to start with signature verification silently disabled.",
-      );
-    }
+    this.secret = normalizeNonEmpty(options?.secret);
+    this.header = normalizeNonEmpty(options?.header);
+    this.algorithm = normalizeAlgorithm(options?.algorithm);
+    this.verificationEnabled = options?.verifySignature ?? true;
   }
 
-  /** Whether signature verification is enabled for this manager. */
+  /** Whether callback authenticity verification is enabled for this manager. */
   get isVerificationEnabled(): boolean {
     return this.verificationEnabled;
   }
 
+  /** Whether the manager itself carries a complete, supported policy. */
+  get hasCompletePolicy(): boolean {
+    return Boolean(
+      this.secret && this.header && this.algorithm && SUPPORTED_ALGORITHMS.has(this.algorithm),
+    );
+  }
+
+  /** Configured check-value header name. The secret is never exposed. */
+  get checkValueHeader(): string | undefined {
+    return this.header;
+  }
+
+  /** Configured internal algorithm identifier. */
+  get configuredAlgorithm(): string | undefined {
+    return this.algorithm;
+  }
+
   /**
    * Whether a verification secret is configured on this manager. The middleware
-   * consults this so a fully-configured manager is never silently bypassed; the
-   * secret value itself is never exposed.
+   * consults this so a configured manager is never silently bypassed.
    */
   get hasSecret(): boolean {
     return this.secret !== undefined;
+  }
+
+  private resolvePolicy(context?: WebhookVerificationContext): {
+    secret: string;
+    header: string;
+    algorithm: string;
+  } {
+    const secret = normalizeNonEmpty(context?.secret) ?? this.secret;
+    const header = normalizeNonEmpty(context?.header) ?? this.header;
+    const algorithm = normalizeAlgorithm(context?.algorithm) ?? this.algorithm;
+
+    if (!secret || !header || !algorithm) {
+      throw verificationError(
+        "Webhook authenticity verification requires an explicitly configured secret, header, and algorithm.",
+      );
+    }
+    if (!SUPPORTED_ALGORITHMS.has(algorithm)) {
+      throw verificationError(`Unsupported webhook authenticity algorithm: ${algorithm}`);
+    }
+    return { secret, header, algorithm };
+  }
+
+  /**
+   * Verify a raw request/check-value pair against the effective internal policy.
+   * Missing policy values, missing inputs, and mismatches all throw a typed error.
+   */
+  verifyWebhookRequest(context?: WebhookVerificationContext): void {
+    const { secret } = this.resolvePolicy(context);
+    if (!context?.rawBody) {
+      throw verificationError("Webhook authenticity verification requires the raw request body.");
+    }
+    if (!context.checkValue) {
+      throw verificationError("Webhook authenticity verification requires a check value.");
+    }
+    if (!this.verifySignature(context.rawBody, context.checkValue, secret)) {
+      throw verificationError("Webhook authenticity check value does not match the raw request body.");
+    }
   }
 
   on(event: WebhookEvent["type"], handler: WebhookHandler): void {
@@ -81,7 +164,30 @@ export class WebhookManager {
     );
   }
 
-  async handleEvent(event: WebhookEvent): Promise<void> {
+  /**
+   * Dispatch a callback only after its raw body and check value pass the
+   * effective authenticity policy. Direct calls without a verification context
+   * are rejected while verification is enabled.
+   */
+  async handleEvent(
+    event: WebhookEvent,
+    context?: WebhookVerificationContext,
+  ): Promise<void> {
+    if (this.verificationEnabled) {
+      this.verifyWebhookRequest(context);
+    }
+    await this.dispatch(event);
+  }
+
+  /**
+   * Dispatch an event already admitted by a verified entry point (for example,
+   * a durable retry queue). This is not a public callback ingress path.
+   */
+  async dispatchVerifiedEvent(event: WebhookEvent): Promise<void> {
+    await this.dispatch(event);
+  }
+
+  private async dispatch(event: WebhookEvent): Promise<void> {
     const handlers = this.handlers.get(event.type) ?? [];
     const results = await Promise.allSettled(
       handlers.map((handler) => handler(event)),

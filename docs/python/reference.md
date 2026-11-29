@@ -244,6 +244,10 @@ Pydantic model. All fields:
 | `initiator_name` | `str \| None` | `None` | |
 | `initiator_password` | `str \| None` | `None` | Used to derive security_credential |
 | `security_credential` | `str \| None` | `None` | Auto-generated from initiator_password if not set |
+| `verify_webhook_signature` | `bool` | `True` | Internal callback-authenticity policy; only disable for trusted ingress |
+| `webhook_secret` | `str \| None` | `None` | Explicit internal secret for raw-byte check values |
+| `webhook_header` | `str \| None` | `None` | Explicit header carrying the check value |
+| `webhook_algorithm` | `str \| None` | `None` | Explicit internal algorithm; currently `hmac-sha256` |
 | `timeout` | `int` | `30` | Seconds |
 | `max_retries` | `int \| None` | `None` | Overrides `retry_config.max_retries` when set |
 | `retry_config` | `RetryConfig` | `RetryConfig()` | `max_retries=3`, `base_delay_ms=1000`, `max_delay_ms=30000` |
@@ -297,25 +301,41 @@ Function: `is_mpesa_error(err) -> bool` -- checks if an exception (or its cause 
 From `daraja.webhooks`:
 
 ```python
-from daraja.webhooks import WebhookManager
+from daraja.webhooks import WebhookManager, WebhookVerificationContext
 
-manager = WebhookManager(logger=None, secret=SHARED_SECRET, verify_signature=True)
+manager = WebhookManager(
+    logger=None,
+    secret=SHARED_SECRET,
+    header="x-internal-callback-check",
+    algorithm="hmac-sha256",
+)
 manager.on("stk:callback", handler)   # handler(event_type, payload)
 manager.off("stk:callback", handler)
-manager.emit("stk:callback", payload)
+manager.emit("stk:callback", payload, WebhookVerificationContext(raw_body, check_value))
 manager.parse_stk_callback(body)      # -> dict
 manager.parse_c2b_validation_response(accept=True)  # -> dict
-manager.verify_signature(payload, signature, secret=None) # -> bool
-manager.verify_raw_body(raw_body, signature, secret=None) # -> bool
+manager.verify_authenticity(WebhookVerificationContext(raw_body, check_value))  # -> None or typed error
+manager.verify_signature(payload, check_value, secret=None) # -> bool
+manager.verify_raw_body(raw_body, check_value, secret=None) # -> bool
 manager.has_secret                    # -> bool (secret configured, value never exposed)
-manager.verification_enabled          # -> bool
+manager.verification_enabled          # -> bool (default True)
+manager.has_complete_policy           # -> bool
 ```
 
-`verify_signature(payload, signature, secret=None)` and
-`verify_raw_body(raw_body, signature, secret=None)` use the explicitly supplied
-`secret`, falling back to the manager's own `secret`. Both **fail closed**: a
-missing signature, missing secret, or missing raw body returns `False` (they
-never re-serialize a parsed body).
+`Mpesa.webhooks` and `AsyncMpesa.webhooks` expose a shared `WebhookManager`
+created from the `verify_webhook_signature`, `webhook_secret`, `webhook_header`,
+and `webhook_algorithm` fields on `MpesaConfig`.
+
+`WebhookManager` options accept `secret`, `header`, and `algorithm`, all of which
+must be explicit. Verification is an internal SDK policy enabled by default;
+missing policy values, raw body, or check value raise `WebhookVerificationError`
+before any handler runs. Direct `emit()` calls therefore require a
+`WebhookVerificationContext`; already-admitted events (for example, durable
+retries) use `dispatch_verified_event()`. The low-level
+`verify_signature(payload, check_value, secret=None)` and
+`verify_raw_body(raw_body, check_value, secret=None)` helpers use the explicitly
+supplied secret, falling back to the manager's own secret, and return `False`
+rather than re-serializing a parsed body.
 
 Also exports: `WebhookHandler` (type alias), `WebhookRetryQueue`, `DeliveryRecord`, `PersistentWebhookRetryQueue`, `PersistentDeliveryRecord`, `default_queue_path()` (the documented queue DB location — never the working directory).
 
@@ -332,30 +352,28 @@ from daraja.health import create_health_endpoint
 
 | Function | Notes |
 |----------|-------|
-| `create_fastapi_router(webhook_manager, secret=None, mpesa_client=None, verify_signature=None)` | FastAPI `APIRouter`. Exposes `POST /mpesa/webhook` and `GET /mpesa/health` when `mpesa_client` is provided. Requires `fastapi` extra. |
-| `create_flask_blueprint(...)` | Flask blueprint with webhook + health routes |
-| `create_django_view(...)` | Django webhook view callable |
+| `create_fastapi_router(webhook_manager, secret=None, mpesa_client=None, verify_signature=None, header=None, algorithm=None)` | FastAPI `APIRouter`. Exposes `POST /mpesa/webhook` and `GET /mpesa/health` when `mpesa_client` is provided. Requires `fastapi` extra. |
+| `create_flask_blueprint(...)` | Flask blueprint with webhook + health routes; accepts `header` and `algorithm` |
+| `create_django_view(...)` | Django webhook view callable; accepts `header` and `algorithm` |
 | `create_django_health_view(...)` | Django health view callable |
 | `create_health_endpoint(mpesa_client)` | Returns a health endpoint callable |
 
-### Webhook signature verification
+### Webhook authenticity verification
 
-Verification is **on** unless explicitly disabled (`verify_signature=False`), and
-it is **never silently skipped**:
+Authenticity verification is an **internal SDK policy**, on by default and never
+silently skipped. The only opt-out is `verify_signature=False`.
 
-- the effective secret is the `secret` argument, falling back to the secret
-  configured on `webhook_manager`;
-- if verification is on and no secret is available, the factory **raises
-  `ValueError`** at construction time rather than serving unverified traffic;
-- signatures are verified over the **raw request body**, never a
-  re-serialized body. A request whose body cannot be read or parsed is rejected.
+Middleware uses the `secret`, `header`, and `algorithm` arguments, falling back
+to the `webhookManager`'s configured policy. The supported policy is
+`hmac-sha256` over the exact raw request bytes with a check value read from the
+configured header. Missing policy values, raw body, or check value, unsupported
+algorithms, and mismatches return `401` before any handler runs.
 
-> **Migration note:** previously `create_fastapi_router`/`create_flask_blueprint`/
-> `create_django_view` defaulted to `verify_signature=True` and returned `401`
-> for every webhook when no secret was configured — the app started but silently
-> handled nothing. That misconfiguration now fails fast at construction. Pass
-> `verify_signature=False` if you intentionally run without signature
-> verification (not recommended in production).
+> **Migration note:** previously these factories returned `401` for every
+> webhook when no secret was configured — the app started but handled nothing.
+> Verification now stays on and rejects each callback until a complete explicit
+> policy is configured. Pass `verify_signature=False` only for a trusted path
+> that has its own authenticity controls.
 
 ---
 

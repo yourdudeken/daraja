@@ -127,6 +127,12 @@ def _validate_shortcode(shortcode: int | str, field_name: str = "ShortCode") -> 
         )
 
 
+def _require_string(value: str, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"Invalid {field_name}: must be a non-empty string")
+    return value
+
+
 class STKPushService:
     def __init__(self, post: PostFn, config: MpesaConfig) -> None:
         self._post = post
@@ -197,6 +203,12 @@ class B2CService:
                     request.SecurityCredential = self._config.security_credential
                 if not request.InitiatorName and self._config.initiator_name:
                     request.InitiatorName = self._config.initiator_name
+        request.OriginatorConversationID = _require_string(
+            request.OriginatorConversationID, "OriginatorConversationID"
+        )
+        request.QueueTimeOutURL = _require_string(
+            request.QueueTimeOutURL, "QueueTimeOutURL"
+        )
         _validate_amount(request.Amount)
         _validate_phone(request.PartyB, "PartyB")
         result = self._post("B2C", request.model_dump())

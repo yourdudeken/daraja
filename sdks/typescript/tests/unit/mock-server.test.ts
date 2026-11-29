@@ -108,6 +108,7 @@ describe("Mock Server Tests (nock)", () => {
     const result = await createClient().post<Record<string, unknown>>(
       "/mpesa/b2c/v3/paymentrequest",
       {
+        OriginatorConversationID: "test-originator",
         InitiatorName: "test-init",
         SecurityCredential: "test-cred",
         CommandID: "BusinessPayment",

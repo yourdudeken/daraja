@@ -3,7 +3,7 @@
 import pytest
 
 from daraja.exceptions import ValidationError
-from daraja.models import MpesaConfig
+from daraja.models import B2CRequest, MpesaConfig
 from daraja.services import (
     AccountBalanceService,
     AgeOnNetworkService,
@@ -210,8 +210,6 @@ class TestB2CService:
     def test_send_with_model_fills_missing(self):
         post = FakePost()
         service = B2CService(post, make_config())
-        from daraja.models import B2CRequest
-
         request = B2CRequest(
             OriginatorConversationID="600997_Test_32et3241ed8yu",
             InitiatorName="",
@@ -227,6 +225,30 @@ class TestB2CService:
         service.send(request)
         assert request.SecurityCredential == "cred"
         assert request.InitiatorName == "initiator"
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [("OriginatorConversationID", "   "), ("QueueTimeOutURL", "")],
+    )
+    def test_send_rejects_blank_required_field(self, field, value):
+        post = FakePost()
+        service = B2CService(post, make_config())
+        request = B2CRequest(
+            OriginatorConversationID="600997_Test_32et3241ed8yu",
+            InitiatorName="",
+            SecurityCredential="",
+            CommandID="SalaryPayment",
+            Amount=100,
+            PartyA=600984,
+            PartyB=254708374149,
+            Remarks="salary",
+            QueueTimeOutURL="https://example.com/to",
+            ResultURL="https://example.com/r",
+        )
+        setattr(request, field, value)
+        with pytest.raises(ValidationError):
+            service.send(request)
+        assert post.calls == []
 
     def test_send_invalid_amount_raises(self):
         service = B2CService(FakePost(), make_config())

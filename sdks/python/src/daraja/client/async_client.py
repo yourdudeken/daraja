@@ -111,6 +111,7 @@ from daraja.utils.token_cache import (
     purge_shared_entry,
     read_shared_entry,
 )
+from daraja.webhooks import WebhookManager
 
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
@@ -213,6 +214,12 @@ class AsyncMpesa:
 
         self._config = config
         self._logger = _get_logger(config.logger)
+        self._webhooks = WebhookManager(
+            secret=config.webhook_secret,
+            header=config.webhook_header,
+            algorithm=config.webhook_algorithm,
+            verify_signature=config.verify_webhook_signature,
+        )
         self._tracer = config.tracer if config.tracer is not None else create_tracer(self._logger)
         self._idempotency_store: IdempotencyStore | None = (
             config.idempotency_store
@@ -522,6 +529,11 @@ class AsyncMpesa:
         if params:
             url = f"{url}?{urlencode(params)}"
         return await self._request("GET", url)
+
+    @property
+    def webhooks(self) -> WebhookManager:
+        """Shared callback manager configured from ``MpesaConfig``."""
+        return self._webhooks
 
     async def stk_push(self, request: STKPushRequest | dict[str, Any]) -> STKPushResponse:
         if isinstance(request, dict):

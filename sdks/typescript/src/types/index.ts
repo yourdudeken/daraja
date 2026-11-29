@@ -21,6 +21,19 @@ export interface Tracer {
   startSpan(name: string, attributes?: Record<string, string>): TelemetrySpan;
 }
 
+/**
+ * Internal SDK callback-authenticity policy.
+ *
+ * These values are supplied by the integrator. They are not a claim about a
+ * provider-native signature scheme: the header name, check value, and algorithm
+ * are whatever the integrator has agreed with the callback sender.
+ */
+export interface WebhookAuthenticityPolicy {
+  secret: string;
+  header: string;
+  algorithm: string;
+}
+
 export interface MpesaConfig {
   consumerKey: string;
   consumerSecret: string;
@@ -29,6 +42,11 @@ export interface MpesaConfig {
   initiatorName?: string;
   passkey?: string;
   securityCredential?: string;
+  /** Enable the internal callback-authenticity gate. Defaults to `true`. */
+  verifyWebhookSignature?: boolean;
+  webhookSecret?: string;
+  webhookHeader?: string;
+  webhookAlgorithm?: string;
   retryConfig?: RetryConfig;
   timeout?: number;
   logging?: LoggingHook;
@@ -243,7 +261,7 @@ export interface C2BValidationResponse {
 export type B2CCommandID = "SalaryPayment" | "BusinessPayment" | "PromotionPayment";
 
 export interface B2CRequest {
-  OriginatorConversationID?: string;
+  OriginatorConversationID: string;
   InitiatorName?: string;
   SecurityCredential?: string;
   CommandID: B2CCommandID;

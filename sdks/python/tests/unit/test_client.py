@@ -52,6 +52,30 @@ def make_client(**overrides) -> Mpesa:
     return Mpesa(config)
 
 
+def test_webhook_policy_is_wired_from_config():
+    client = make_client(
+        verify_webhook_signature=True,
+        webhook_secret="synthetic-policy-secret",
+        webhook_header="x-internal-callback-check",
+        webhook_algorithm="hmac-sha256",
+    )
+    try:
+        assert client.webhooks.verification_enabled is True
+        assert client.webhooks.has_complete_policy is True
+        assert client.webhooks.check_value_header == "x-internal-callback-check"
+    finally:
+        client.close()
+
+
+def test_default_webhook_manager_is_fail_closed():
+    client = make_client()
+    try:
+        assert client.webhooks.verification_enabled is True
+        assert client.webhooks.has_complete_policy is False
+    finally:
+        client.close()
+
+
 def _mock_auth(router: respx.Router, token: str = "test-token") -> None:
     router.get(
         f"{BASE_URL}/oauth/v1/generate",
@@ -82,11 +106,14 @@ class TestTokenManager:
     def test_shared_cache_hit_respects_entry_expiry(self):
         """A hit carries its own remaining lifetime, not an assumed 5 minutes."""
         cache = InMemorySharedTokenCache()
-        cache.set("mpesa:token:sandbox:test-key", "cached-token", 0.05)
+        cache.set("mpesa:token:sandbox:test-key", "cached-token", 30)
         client = make_client(shared_token_cache=cache)
         try:
             assert client.get_access_token() == "cached-token"
-            time.sleep(0.1)
+            # Expire both copies deterministically instead of racing a
+            # sub-second TTL against client construction time.
+            client._token_manager._expires_at = 0.0
+            cache.set("mpesa:token:sandbox:test-key", "cached-token", -1)
             with respx.mock:
                 _mock_auth(respx)
                 assert client.get_access_token() == "test-token"

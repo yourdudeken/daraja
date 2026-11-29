@@ -5,19 +5,29 @@ import { createFastifyPlugin } from "../../src/middleware/fastify.js";
 import { WebhookManager } from "../../src/webhooks/index.js";
 import type { WebhookEvent } from "../../src/webhooks/index.js";
 
-interface VoidResponse {
-  status: (code: number) => VoidResponse;
+const CHECK_HEADER = "x-internal-callback-check";
+const POLICY = {
+  secret: "synthetic-policy-secret",
+  header: CHECK_HEADER,
+  algorithm: "hmac-sha256",
+};
+
+interface FakeResponse {
+  statusCode: number;
+  status: (code: number) => FakeResponse;
   json: (body: unknown) => void;
 }
 
-function makeResponse(): VoidResponse {
+function captureResponse(): FakeResponse {
   const res = {
-    _status: 0,
+    statusCode: 0,
     status(code: number) {
-      this._status = code;
-      return this;
+      res.statusCode = code;
+      return res;
     },
-    json() {},
+    json() {
+      /* noop */
+    },
   };
   return res;
 }
@@ -66,8 +76,23 @@ function b2cResultBody() {
 
 function makeHandler() {
   const handleEvent = vi.fn(async (_event: WebhookEvent) => {});
-  const webhookManager = { handleEvent, on: () => {} } as unknown as WebhookManager;
+  const webhookManager = {
+    handleEvent,
+    on: () => {},
+    isVerificationEnabled: false,
+    checkValueHeader: undefined,
+    verifyWebhookRequest: () => {},
+    dispatchVerifiedEvent: handleEvent,
+  } as unknown as WebhookManager;
   return { handleEvent, webhookManager };
+}
+
+function signature(rawBody: string, secret = POLICY.secret): string {
+  return createHmac("sha256", secret).update(rawBody).digest("hex");
+}
+
+function verifiedManager(): WebhookManager {
+  return new WebhookManager(POLICY);
 }
 
 interface FakeFastify {
@@ -79,6 +104,7 @@ interface FakeFastify {
 async function runFastify(
   plugin: ReturnType<typeof createFastifyPlugin>,
   body: unknown,
+  wm: WebhookManager,
 ): Promise<void> {
   const fastify: FakeFastify = {
     post: (_path, handler) => {
@@ -92,6 +118,7 @@ async function runFastify(
   }
   const reply = { status: () => ({ send: () => {} }) };
   await fastify.postHandler({ body, headers: {} }, reply);
+  void wm;
 }
 
 describe("middleware result routing", () => {
@@ -102,11 +129,11 @@ describe("middleware result routing", () => {
           const mw = createExpressMiddleware({ webhookManager: wm });
           await mw(
             { method: "POST", path: "/mpesa/webhook", body, headers: {} },
-            makeResponse(),
+            captureResponse(),
             () => {},
           );
         } else {
-          await runFastify(createFastifyPlugin({ webhookManager: wm }), body);
+          await runFastify(createFastifyPlugin({ webhookManager: wm }), body, wm);
         }
       };
 
@@ -133,113 +160,39 @@ describe("middleware result routing", () => {
   }
 });
 
-function captureResponse() {
-  const res = {
-    statusCode: 0,
-    status(code: number) {
-      res.statusCode = code;
-      return res;
-    },
-    json() {
-      /* noop */
-    },
-  };
-  return res;
-}
-
-describe("webhook signature verification fails closed", () => {
-  it("refuses to construct middleware with verification but no secret", () => {
-    const { webhookManager } = makeHandler();
-    expect(() => createExpressMiddleware({ webhookManager, verifySignature: true })).toThrow(
-      /secret/,
-    );
-    expect(() => createFastifyPlugin({ webhookManager, verifySignature: true })).toThrow(/secret/);
+describe("webhook authenticity fail-closed middleware", () => {
+  const expressRequest = (rawBody?: string, checkValue?: string) => ({
+    method: "POST",
+    path: "/mpesa/webhook",
+    headers: checkValue ? { [CHECK_HEADER]: checkValue } : {},
+    body: b2cResultBody(),
+    rawBody,
   });
 
-  it("verifies when a secret is supplied even without an explicit flag", async () => {
-    const wm = new WebhookManager({ secret: "s", verifySignature: true });
-    const mw = createExpressMiddleware({ webhookManager: wm, secret: "s" });
-    const body = b2cResultBody();
-    const raw = JSON.stringify(body);
+  async function runExpress(
+    wm: WebhookManager,
+    req: ReturnType<typeof expressRequest>,
+    options: Record<string, unknown> = {},
+  ) {
+    const mw = createExpressMiddleware({ webhookManager: wm, ...options });
+    const res = captureResponse();
+    await mw(req, res, () => {});
+    return res.statusCode;
+  }
 
-    const unsigned = captureResponse();
-    await mw({ method: "POST", path: "/mpesa/webhook", headers: {}, body, rawBody: raw }, unsigned, () => {});
-    expect(unsigned.statusCode).toBe(401);
-  });
-
-  it("honours a verification-enabled manager even when options are omitted", async () => {
-    // Regression for the "inert manager flag" gap: a fully-configured
-    // manager must not be silently bypassed by default middleware options.
-    const wm = new WebhookManager({ secret: "s", verifySignature: true });
-    const spy = vi.spyOn(wm, "handleEvent").mockResolvedValue(undefined);
-    const mw = createExpressMiddleware({ webhookManager: wm });
-    const body = b2cResultBody();
-    const raw = JSON.stringify(body);
-    const signature = createHmac("sha256", "s").update(raw).digest("hex");
-
-    const unsigned = captureResponse();
-    await mw({ method: "POST", path: "/mpesa/webhook", headers: {}, body, rawBody: raw }, unsigned, () => {});
-    expect(unsigned.statusCode).toBe(401);
-    expect(spy).not.toHaveBeenCalled();
-
-    const signed = captureResponse();
-    await mw(
-      { method: "POST", path: "/mpesa/webhook", headers: { "x-mpesa-signature": signature }, body, rawBody: raw },
-      signed,
-      () => {},
-    );
-    expect(signed.statusCode).toBe(200);
-    expect(spy).toHaveBeenCalledTimes(1);
-  });
-
-  it("treats a manager that holds a secret as requiring verification", async () => {
-    // A secret set only on the manager (no verifySignature flag, no middleware
-    // options) must still verify: silently serving unsigned webhooks because
-    // the flag lived elsewhere is exactly the misconfiguration to avoid.
-    const wm = new WebhookManager({ secret: "s" });
-    expect(wm.isVerificationEnabled).toBe(false);
-    expect(wm.hasSecret).toBe(true);
-
-    const spy = vi.spyOn(wm, "handleEvent").mockResolvedValue(undefined);
-    const express = createExpressMiddleware({ webhookManager: wm });
-    const fastify = createFastifyPlugin({ webhookManager: wm });
-    const body = b2cResultBody();
-    const raw = JSON.stringify(body);
-    const signature = createHmac("sha256", "s").update(raw).digest("hex");
-
-    const unsigned = captureResponse();
-    await express(
-      { method: "POST", path: "/mpesa/webhook", headers: {}, body, rawBody: raw },
-      unsigned,
-      () => {},
-    );
-    expect(unsigned.statusCode).toBe(401);
-    expect(spy).not.toHaveBeenCalled();
-
-    const signed = captureResponse();
-    await express(
-      {
-        method: "POST",
-        path: "/mpesa/webhook",
-        headers: { "x-mpesa-signature": signature },
-        body,
-        rawBody: raw,
-      },
-      signed,
-      () => {},
-    );
-    expect(signed.statusCode).toBe(200);
-    expect(spy).toHaveBeenCalledTimes(1);
-
-    // Same gate for Fastify.
+  async function runFastifyRequest(
+    wm: WebhookManager,
+    req: { body: unknown; headers: Record<string, string>; rawBody?: string },
+    options: Record<string, unknown> = {},
+  ) {
+    const plugin = createFastifyPlugin({ webhookManager: wm, ...options });
     const routes: Record<string, (req: any, reply: any) => Promise<unknown>> = {};
-    const instance: FakeFastify = {
+    await plugin({
       post: (path, handler) => {
         routes[path] = handler;
       },
       get: () => {},
-    };
-    await fastify(instance);
+    });
     const reply = {
       code: 0,
       status(code: number) {
@@ -248,150 +201,147 @@ describe("webhook signature verification fails closed", () => {
       },
       send() {},
     };
-    await routes["/mpesa/webhook"]!({ body, headers: {}, rawBody: raw }, reply);
-    expect(reply.code).toBe(401);
-    expect(spy).toHaveBeenCalledTimes(1);
-  });
+    await routes["/mpesa/webhook"]!(req, reply);
+    return reply.code;
+  }
 
-  it("allows an explicit opt-out when nothing is configured", async () => {
-    // Default-off still applies to an unconfigured manager, so a verifySignature
-    // flag is never required for a deliberately unverified deployment.
+  it("rejects a callback from a manager with no explicit policy and runs zero handlers", async () => {
     const wm = new WebhookManager();
-    const spy = vi.spyOn(wm, "handleEvent").mockResolvedValue(undefined);
-    const mw = createExpressMiddleware({ webhookManager: wm });
-    const res = captureResponse();
+    const dispatch = vi.spyOn(wm, "dispatchVerifiedEvent").mockResolvedValue(undefined);
+    const rawBody = JSON.stringify(b2cResultBody());
 
-    await mw(
-      { method: "POST", path: "/mpesa/webhook", headers: {}, body: b2cResultBody(), rawBody: "{}" },
-      res,
-      () => {},
-    );
-
-    expect(res.statusCode).toBe(200);
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(await runExpress(wm, expressRequest(rawBody, signature(rawBody)))).toBe(401);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it("rejects an express request whose raw body is unavailable", async () => {
-    const wm = new WebhookManager({ secret: "s", verifySignature: true });
-    const mw = createExpressMiddleware({ webhookManager: wm, secret: "s", verifySignature: true });
-    const res = captureResponse();
-
-    await mw(
+  it("rejects missing raw body, check value, algorithm, header, secret, and mismatch", async () => {
+    const cases: Array<{
+      name: string;
+      wm: WebhookManager;
+      req: ReturnType<typeof expressRequest>;
+    }> = [];
+    const rawBody = JSON.stringify(b2cResultBody());
+    const checkValue = signature(rawBody);
+    cases.push(
+      { name: "raw body", wm: verifiedManager(), req: expressRequest(undefined, checkValue) },
+      { name: "check value", wm: verifiedManager(), req: expressRequest(rawBody) },
       {
-        method: "POST",
-        path: "/mpesa/webhook",
-        headers: { "x-mpesa-signature": "deadbeef" },
-        body: b2cResultBody(),
+        name: "secret",
+        wm: new WebhookManager({ header: CHECK_HEADER, algorithm: POLICY.algorithm }),
+        req: expressRequest(rawBody, checkValue),
       },
-      res,
-      () => {},
-    );
-
-    expect(res.statusCode).toBe(401);
-  });
-
-  it("rejects an express request without a raw body even when a re-serialized signature matches", async () => {
-    // Pre-fix this fell back to JSON.stringify(req.body) and returned 200.
-    const wm = new WebhookManager({ secret: "s", verifySignature: true });
-    const spy = vi.spyOn(wm, "handleEvent").mockResolvedValue(undefined);
-    const mw = createExpressMiddleware({ webhookManager: wm, secret: "s", verifySignature: true });
-
-    const body = b2cResultBody();
-    const signature = createHmac("sha256", "s").update(JSON.stringify(body)).digest("hex");
-    const res = captureResponse();
-
-    await mw(
-      { method: "POST", path: "/mpesa/webhook", headers: { "x-mpesa-signature": signature }, body },
-      res,
-      () => {},
-    );
-
-    expect(res.statusCode).toBe(401);
-    expect(spy).not.toHaveBeenCalled();
-  });
-
-  it("accepts an express request with a valid signature over the raw body", async () => {
-    const wm = new WebhookManager({ secret: "s", verifySignature: true });
-    const handleEvent = vi.spyOn(wm, "handleEvent").mockResolvedValue(undefined);
-    const mw = createExpressMiddleware({ webhookManager: wm, secret: "s", verifySignature: true });
-
-    const body = b2cResultBody();
-    const raw = JSON.stringify(body);
-    const signature = createHmac("sha256", "s").update(raw).digest("hex");
-    const res = captureResponse();
-
-    await mw(
       {
-        method: "POST",
-        path: "/mpesa/webhook",
-        headers: { "x-mpesa-signature": signature },
+        name: "header",
+        wm: new WebhookManager({ secret: POLICY.secret, algorithm: POLICY.algorithm }),
+        req: expressRequest(rawBody, checkValue),
+      },
+      {
+        name: "algorithm",
+        wm: new WebhookManager({ secret: POLICY.secret, header: CHECK_HEADER }),
+        req: expressRequest(rawBody, checkValue),
+      },
+      {
+        name: "mismatch",
+        wm: verifiedManager(),
+        req: expressRequest(rawBody, "deadbeef"),
+      },
+    );
+
+    for (const { wm, req } of cases) {
+      const dispatch = vi.spyOn(wm, "dispatchVerifiedEvent").mockResolvedValue(undefined);
+      expect(await runExpress(wm, req)).toBe(401);
+      expect(dispatch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("dispatches exactly once for a valid raw body/check value in Express and Fastify", async () => {
+    const body = b2cResultBody();
+    const rawBody = JSON.stringify(body);
+    const checkValue = signature(rawBody);
+
+    const expressManager = verifiedManager();
+    const expressDispatch = vi
+      .spyOn(expressManager, "dispatchVerifiedEvent")
+      .mockResolvedValue(undefined);
+    expect(await runExpress(expressManager, expressRequest(rawBody, checkValue))).toBe(200);
+    expect(expressDispatch).toHaveBeenCalledTimes(1);
+    expect(expressDispatch.mock.calls[0][0].type).toBe("b2c:result");
+
+    const fastifyManager = verifiedManager();
+    const fastifyDispatch = vi
+      .spyOn(fastifyManager, "dispatchVerifiedEvent")
+      .mockResolvedValue(undefined);
+    expect(
+      await runFastifyRequest(fastifyManager, {
         body,
-        rawBody: raw,
-      },
-      res,
-      () => {},
-    );
-
-    expect(res.statusCode).toBe(200);
-    expect(handleEvent).toHaveBeenCalledTimes(1);
+        rawBody,
+        headers: { [CHECK_HEADER]: checkValue },
+      }),
+    ).toBe(200);
+    expect(fastifyDispatch).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects a tampered express body", async () => {
-    const wm = new WebhookManager({ secret: "s", verifySignature: true });
-    const mw = createExpressMiddleware({ webhookManager: wm, secret: "s", verifySignature: true });
-
-    const signature = createHmac("sha256", "s").update("original").digest("hex");
-    const res = captureResponse();
-
-    await mw(
-      {
-        method: "POST",
-        path: "/mpesa/webhook",
-        headers: { "x-mpesa-signature": signature },
-        body: b2cResultBody(),
-        rawBody: "tampered",
-      },
-      res,
-      () => {},
-    );
-
-    expect(res.statusCode).toBe(401);
-  });
-
-  it("verifies fastify requests over the raw body and fails closed without it", async () => {
-    const wm = new WebhookManager({ secret: "s", verifySignature: true });
-    const spy = vi.spyOn(wm, "handleEvent").mockResolvedValue(undefined);
-    const plugin = createFastifyPlugin({ webhookManager: wm, secret: "s", verifySignature: true });
-
-    const routes: Record<string, (req: any, reply: any) => Promise<unknown>> = {};
-    const fastify: FakeFastify = {
-      post: (path, handler) => {
-        routes[path] = handler;
-      },
-      get: () => {},
-    };
-    await plugin(fastify);
-    const handler = routes["/mpesa/webhook"];
-    expect(handler).toBeDefined();
-
+  it("rejects missing policy and verification inputs in Fastify with zero handlers", async () => {
     const body = b2cResultBody();
-    const raw = JSON.stringify(body);
-    const signature = createHmac("sha256", "s").update(raw).digest("hex");
+    const rawBody = JSON.stringify(body);
+    const checkValue = signature(rawBody);
 
-    const makeReply = () => {
-      const reply = { code: 0, status(code: number) { reply.code = code; return reply; }, send() {} };
-      return reply;
-    };
+    const unconfigured = new WebhookManager();
+    const unconfiguredDispatch = vi
+      .spyOn(unconfigured, "dispatchVerifiedEvent")
+      .mockResolvedValue(undefined);
+    expect(
+      await runFastifyRequest(unconfigured, {
+        body,
+        rawBody,
+        headers: { [CHECK_HEADER]: checkValue },
+      }),
+    ).toBe(401);
+    expect(unconfiguredDispatch).not.toHaveBeenCalled();
 
-    // Signature valid over the re-serialized body but no raw body -> 401.
-    const reSerialized = makeReply();
-    await handler!({ body, headers: { "x-mpesa-signature": signature } }, reSerialized);
-    expect(reSerialized.code).toBe(401);
+    for (const request of [
+      { body, headers: { [CHECK_HEADER]: checkValue } },
+      { body, rawBody, headers: {} },
+    ]) {
+      const manager = verifiedManager();
+      const dispatch = vi.spyOn(manager, "dispatchVerifiedEvent").mockResolvedValue(undefined);
+      expect(await runFastifyRequest(manager, request)).toBe(401);
+      expect(dispatch).not.toHaveBeenCalled();
+    }
+  });
 
-    // Valid raw body + signature -> 200.
-    const ok = makeReply();
-    await handler!({ body, rawBody: raw, headers: { "x-mpesa-signature": signature } }, ok);
-    expect(ok.code).toBe(200);
-    expect(spy).toHaveBeenCalledTimes(1);
+  it("rejects a tampered raw body even when the parsed body matches the check value", async () => {
+    const wm = verifiedManager();
+    const dispatch = vi.spyOn(wm, "dispatchVerifiedEvent").mockResolvedValue(undefined);
+    const checkValue = signature(JSON.stringify(b2cResultBody()));
+
+    expect(await runExpress(wm, expressRequest("tampered", checkValue))).toBe(401);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("supports an explicit verification opt-out with a real default manager", async () => {
+    const expressManager = new WebhookManager();
+    expect(expressManager.isVerificationEnabled).toBe(true);
+    const expressDispatch = vi
+      .spyOn(expressManager, "dispatchVerifiedEvent")
+      .mockResolvedValue(undefined);
+    expect(
+      await runExpress(expressManager, expressRequest(undefined), { verifySignature: false }),
+    ).toBe(200);
+    expect(expressDispatch).toHaveBeenCalledTimes(1);
+
+    const fastifyManager = new WebhookManager();
+    expect(fastifyManager.isVerificationEnabled).toBe(true);
+    const fastifyDispatch = vi
+      .spyOn(fastifyManager, "dispatchVerifiedEvent")
+      .mockResolvedValue(undefined);
+    expect(
+      await runFastifyRequest(
+        fastifyManager,
+        { body: b2cResultBody(), headers: {} },
+        { verifySignature: false },
+      ),
+    ).toBe(200);
+    expect(fastifyDispatch).toHaveBeenCalledTimes(1);
   });
 });

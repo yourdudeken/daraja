@@ -21,7 +21,7 @@ from tests.fixtures.callback_payloads import STK_CALLBACK_FAILED, STK_CALLBACK_S
 
 class TestWebhookManager:
     def test_on_and_emit(self):
-        manager = WebhookManager()
+        manager = WebhookManager(verify_signature=False)
         received = []
 
         def handler(event_type, payload):
@@ -32,11 +32,11 @@ class TestWebhookManager:
         assert received == [("stk:callback", {"ok": True})]
 
     def test_emit_no_handlers_does_not_raise(self):
-        manager = WebhookManager()
+        manager = WebhookManager(verify_signature=False)
         manager.emit("unknown:event", {})  # should not raise
 
     def test_off_removes_handler(self):
-        manager = WebhookManager()
+        manager = WebhookManager(verify_signature=False)
         received = []
 
         def handler(event_type, payload):
@@ -48,7 +48,7 @@ class TestWebhookManager:
         assert received == []
 
     def test_handler_error_is_raised(self):
-        manager = WebhookManager()
+        manager = WebhookManager(verify_signature=False)
 
         def bad_handler(event_type, payload):
             raise RuntimeError("boom")
@@ -122,9 +122,12 @@ class TestWebhookManager:
 
 
 class RaisingManager:
-    """A webhook manager whose emit always raises, to exercise retry/DLQ paths."""
+    """A webhook manager whose verified dispatch always raises, for retry/DLQ paths."""
 
-    def emit(self, event_type, payload):
+    def emit(self, event_type, payload, context=None):
+        raise RuntimeError("boom")
+
+    def dispatch_verified_event(self, event_type, payload):
         raise RuntimeError("boom")
 
 
@@ -207,6 +210,7 @@ class TestPersistentWebhookRetryQueue:
         assert os.path.dirname(queue._db_path) != str(tmp_path)
         queue.close()
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
     def test_default_db_path_creates_owner_only_directory(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))

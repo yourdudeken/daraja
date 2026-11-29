@@ -14,6 +14,7 @@ endpoint path is the same as in 1.0, so an upgrade needs no server-side change.
 | Money values | `float` (Python) / `number` (TypeScript) | `Decimal` / `string` | code that does arithmetic or comparisons on a parsed amount |
 | `PullTransactionsService(...)` (Python) | `(post, get)` | `(post)` | code that constructs the service itself |
 | `client.getEndpoint("NOPE")` (TypeScript) | returned `""` and sent the request to the base URL | throws `ValidationError` listing the known keys | code that relied on the empty string |
+| B2C `OriginatorConversationID` | optional and auto-generated when omitted | required merchant-generated field; missing or blank fails before HTTP and the supplied value is serialized verbatim | all B2C callers, including MCP `b2c_payment` |
 
 The money change covers the STK callback `amount`, `AccountInfo` balances,
 transaction-status amounts, and the callbacks they are parsed into — see
@@ -34,11 +35,13 @@ requests are unaffected.
   replays a POST that carries the SDK's idempotency key (any mutating call while
   idempotency is enabled), so a transient 5xx or connection failure no longer
   fails the payment outright. A POST without such a key is still attempted once.
-- **Webhook signature verification fails closed.** With verification enabled, a
-  missing signature, missing secret or unavailable raw body rejects the webhook
-  instead of being accepted. Middleware construction throws when verification is
-  on but no secret is configured. Pass `verifySignature: false` to opt out
-  explicitly — see the webhook sections of the
+- **Callback authenticity is a default-on internal SDK policy.** Secret,
+  check-value header, algorithm, raw body, and check value must all be explicit;
+  a missing or mismatched input rejects the webhook with zero handlers. Direct
+  `handleEvent`/`emit` calls without a verification context now reject while
+  verification is enabled. Pass `verifySignature: false` (TypeScript) or
+  `verify_signature=False` (Python) only for a trusted path with its own
+  authenticity controls — see the webhook sections of the
   [TypeScript](../typescript/reference.md) and [Python](../python/reference.md)
   references.
 - **The webhook queue file moved** from the working directory to a per-user

@@ -264,7 +264,7 @@ describe("b2c_payment tool", () => {
   it("calls client.b2c.send with default command id", async () => {
     const client = mockClient();
     await findTool("b2c_payment").handler(
-      { amount: 100, partyA: "600984", partyB: "254712345678", remarks: "r", queueTimeOutURL: "https://example.com/t", resultURL: "https://example.com/r" },
+      { amount: 100, partyA: "600984", partyB: "254712345678", remarks: "r", originatorConversationID: "merchant-originator-1", queueTimeOutURL: "https://example.com/t", resultURL: "https://example.com/r" },
       client
     );
     expect(client.b2c.send).toHaveBeenCalledWith(
@@ -275,11 +275,44 @@ describe("b2c_payment tool", () => {
   it("passes command id and occasion when provided", async () => {
     const client = mockClient();
     await findTool("b2c_payment").handler(
-      { amount: 100, partyA: "600984", partyB: "254712345678", remarks: "r", queueTimeOutURL: "https://example.com/t", resultURL: "https://example.com/r", commandID: "SalaryPayment", occasion: "Bonus" },
+      { amount: 100, partyA: "600984", partyB: "254712345678", remarks: "r", originatorConversationID: "merchant-originator-1", queueTimeOutURL: "https://example.com/t", resultURL: "https://example.com/r", commandID: "SalaryPayment", occasion: "Bonus" },
       client
     );
     expect(client.b2c.send).toHaveBeenCalledWith(
       expect.objectContaining({ CommandID: "SalaryPayment", Occassion: "Bonus" })
+    );
+  });
+
+  it("requires the merchant-generated originator conversation id", async () => {
+    const tool = findTool("b2c_payment");
+    expect(tool.required).toContain("originatorConversationID");
+    const client = mockClient();
+    await expect(
+      tool.handler(
+        { amount: 100, partyA: "600984", partyB: "254712345678", remarks: "r", queueTimeOutURL: "https://example.com/t", resultURL: "https://example.com/r" },
+        client
+      )
+    ).rejects.toThrow("originatorConversationID is required");
+    await expect(
+      tool.handler(
+        { amount: 100, partyA: "600984", partyB: "254712345678", remarks: "r", originatorConversationID: "   ", queueTimeOutURL: "https://example.com/t", resultURL: "https://example.com/r" },
+        client
+      )
+    ).rejects.toThrow("originatorConversationID is required");
+    expect(client.b2c.send).not.toHaveBeenCalled();
+  });
+
+  it("forwards the originator and canonical queue timeout field", async () => {
+    const client = mockClient();
+    await findTool("b2c_payment").handler(
+      { amount: 100, partyA: "600984", partyB: "254712345678", remarks: "r", originatorConversationID: "merchant-originator-2", queueTimeOutURL: "https://example.com/t", resultURL: "https://example.com/r" },
+      client
+    );
+    expect(client.b2c.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        OriginatorConversationID: "merchant-originator-2",
+        QueueTimeOutURL: "https://example.com/t",
+      })
     );
   });
 });
@@ -598,7 +631,7 @@ describe("input validation", () => {
   it("rejects a non-Kenyan MSISDN", async () => {
     await expect(
       findTool("b2c_payment").handler(
-        { amount: 10, partyA: "600984", partyB: "0712345678", remarks: "r", queueTimeOutURL: "https://example.com/t", resultURL: "https://example.com/r" },
+        { amount: 10, partyA: "600984", partyB: "0712345678", remarks: "r", originatorConversationID: "merchant-originator-1", queueTimeOutURL: "https://example.com/t", resultURL: "https://example.com/r" },
         mockClient()
       )
     ).rejects.toThrow("partyB must be a Kenyan phone number");

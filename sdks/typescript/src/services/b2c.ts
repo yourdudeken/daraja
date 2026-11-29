@@ -8,6 +8,11 @@ export class B2CService {
   async send(request: B2CRequest): Promise<B2CResponse> {
     Validation.phoneNumber(request.PartyB, "PartyB");
     Validation.amount(request.Amount, "Amount");
+    Validation.requiredString(
+      request.OriginatorConversationID,
+      "OriginatorConversationID",
+    );
+    Validation.requiredString(request.QueueTimeOutURL, "QueueTimeOutURL");
     const config = this.client.getConfig();
     const payload: B2CRequest = {
       ...request,
