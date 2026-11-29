@@ -12,6 +12,7 @@ import type { MpesaConfig, STKPushRequest } from "../../src/types/index.js";
 
 const BASE = "https://sandbox.safaricom.co.ke";
 const STK_PATH = "/mpesa/stkpush/v1/processrequest";
+const PASSKEY = "test-passkey";
 const NO_RETRY = { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 5 };
 // Assembled so this suite can prove the undocumented header is never emitted
 // without placing the forbidden literal in source or test artifacts.
@@ -34,10 +35,14 @@ function createClient(overrides: Partial<MpesaConfig> = {}): MpesaApiClient {
     consumerKey: "test-key",
     consumerSecret: "test-secret",
     environment: "sandbox",
-    passkey: "test-passkey",
+    passkey: PASSKEY,
     retryConfig: NO_RETRY,
     ...overrides,
   } as MpesaConfig);
+}
+
+function stkPassword(timestamp: string): string {
+  return Buffer.from(`${STK_REQUEST.BusinessShortCode}${PASSKEY}${timestamp}`).toString("base64");
 }
 
 function mockAuth(token: string): void {
@@ -212,8 +217,16 @@ describe("Idempotency de-duplication", () => {
     // Timestamp/Password generated for it, so only a key derived from the stable
     // fields can tell that these are one submission.
     const [first, second] = await Promise.all([
-      service.initiate({ ...STK_REQUEST, Timestamp: "20240101010101", Password: "pw-one" }),
-      service.initiate({ ...STK_REQUEST, Timestamp: "20240202020202", Password: "pw-two" }),
+      service.initiate({
+        ...STK_REQUEST,
+        Timestamp: "20240101010101",
+        Password: stkPassword("20240101010101"),
+      }),
+      service.initiate({
+        ...STK_REQUEST,
+        Timestamp: "20240202020202",
+        Password: stkPassword("20240202020202"),
+      }),
     ]);
 
     expect(requests.count()).toBe(1);
@@ -285,8 +298,16 @@ describe("Idempotency de-duplication", () => {
     const requests = mockStk();
     const service = new STKPushService(createClient());
 
-    const first = await service.initiate({ ...STK_REQUEST, Timestamp: "20240101010101" });
-    const second = await service.initiate({ ...STK_REQUEST, Timestamp: "20240202020202" });
+    const first = await service.initiate({
+      ...STK_REQUEST,
+      Timestamp: "20240101010101",
+      Password: stkPassword("20240101010101"),
+    });
+    const second = await service.initiate({
+      ...STK_REQUEST,
+      Timestamp: "20240202020202",
+      Password: stkPassword("20240202020202"),
+    });
 
     expect(requests.count()).toBe(1);
     expect(second).toEqual(first);

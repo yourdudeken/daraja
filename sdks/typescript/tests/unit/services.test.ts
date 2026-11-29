@@ -692,12 +692,13 @@ describe("STKPushService", () => {
     expect(client.post).toHaveBeenCalledWith("/endpoint/STK_PUSH", expect.anything());
   });
 
-  it("initiate preserves explicit password and timestamp", async () => {
+  it("initiate preserves valid explicit password and timestamp", async () => {
     const client = createFakeClient();
     const service = new STKPushService(client);
-    await service.initiate(baseRequest({ Password: "explicit-pw", Timestamp: "20240101000000" }));
+    const password = Buffer.from("174379test-passkey20240101000000").toString("base64");
+    await service.initiate(baseRequest({ Password: password, Timestamp: "20240101000000" }));
     const payload = client.post.mock.calls[0][1];
-    expect(payload.Password).toBe("explicit-pw");
+    expect(payload.Password).toBe(password);
     expect(payload.Timestamp).toBe("20240101000000");
   });
 

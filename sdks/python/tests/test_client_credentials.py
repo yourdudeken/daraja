@@ -102,6 +102,7 @@ class TestServiceAutoInject:
                 "consumer_secret": "s",
                 "security_credential": "sc",
                 "initiator_name": "init",
+                "passkey": "test-passkey",
             }
         )
         with patch.object(client, "_post", return_value=_STK_POST_RESPONSE) as mock_post:
