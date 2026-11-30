@@ -3,7 +3,14 @@ import logging
 from decimal import Decimal
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 
 @runtime_checkable
@@ -277,6 +284,26 @@ class TransactionStatusRequest(BaseModel):
     QueueTimeOutURL: str
     Remarks: str = Field(max_length=100)
     Occasion: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def _require_exactly_one_identifier(self) -> "TransactionStatusRequest":
+        has_transaction_id = bool(self.TransactionID and self.TransactionID.strip())
+        has_original_conversation_id = bool(
+            self.OriginalConversationID and self.OriginalConversationID.strip()
+        )
+        if not has_transaction_id and not has_original_conversation_id:
+            raise ValueError(
+                "Either TransactionID or OriginalConversationID is required"
+            )
+        if has_transaction_id and has_original_conversation_id:
+            raise ValueError(
+                "Provide exactly one of TransactionID or OriginalConversationID, not both"
+            )
+        if not has_transaction_id:
+            self.TransactionID = None
+        if not has_original_conversation_id:
+            self.OriginalConversationID = None
+        return self
 
 
 class TransactionStatusResponse(BaseModel):

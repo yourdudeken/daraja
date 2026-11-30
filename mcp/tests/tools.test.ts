@@ -367,24 +367,75 @@ describe("reversal tool", () => {
 });
 
 describe("transaction_status tool", () => {
+  const urls = {
+    resultURL: "https://example.com/r",
+    queueTimeOutURL: "https://example.com/t",
+  };
+
   it("requires a transaction id or original conversation id", async () => {
+    const client = mockClient();
     await expect(
-      findTool("transaction_status").handler(
-        { resultURL: "https://example.com/r", queueTimeOutURL: "https://example.com/t" },
-        mockClient()
-      )
+      findTool("transaction_status").handler(urls, client)
     ).rejects.toThrow("transactionID or originalConversationID is required");
+    expect(client.transactionStatus.query).not.toHaveBeenCalled();
   });
 
-  it("passes transaction id and remarks", async () => {
+  it("rejects empty identifiers before the SDK call", async () => {
+    const client = mockClient();
+    await expect(
+      findTool("transaction_status").handler(
+        { transactionID: "", originalConversationID: "   ", ...urls },
+        client
+      )
+    ).rejects.toThrow("transactionID or originalConversationID is required");
+    expect(client.transactionStatus.query).not.toHaveBeenCalled();
+  });
+
+  it("rejects both identifiers before the SDK call", async () => {
+    const client = mockClient();
+    await expect(
+      findTool("transaction_status").handler(
+        { transactionID: "TID1", originalConversationID: "OC1", ...urls },
+        client
+      )
+    ).rejects.toThrow("Provide exactly one of transactionID or originalConversationID, not both");
+    expect(client.transactionStatus.query).not.toHaveBeenCalled();
+  });
+
+  it("passes only the transaction id and remarks", async () => {
     const client = mockClient();
     await findTool("transaction_status").handler(
-      { transactionID: "TID1", originalConversationID: "OC1", resultURL: "https://example.com/r", queueTimeOutURL: "https://example.com/t", remarks: "custom" },
+      { transactionID: "TID1", ...urls, remarks: "custom" },
       client
     );
-    expect(client.transactionStatus.query).toHaveBeenCalledWith(
-      expect.objectContaining({ TransactionID: "TID1", OriginalConversationID: "OC1", Remarks: "custom" })
+    expect(client.transactionStatus.query).toHaveBeenCalledWith({
+      TransactionID: "TID1",
+      ResultURL: urls.resultURL,
+      QueueTimeOutURL: urls.queueTimeOutURL,
+      Remarks: "custom",
+    });
+  });
+
+  it("passes only the original conversation id", async () => {
+    const client = mockClient();
+    await findTool("transaction_status").handler(
+      { originalConversationID: "OC1", ...urls },
+      client
     );
+    const payload = vi.mocked(client.transactionStatus.query).mock.calls[0][0];
+    expect(payload).toMatchObject({ OriginalConversationID: "OC1" });
+    expect(payload).not.toHaveProperty("TransactionID");
+  });
+
+  it("drops a blank identifier rather than sending an empty string", async () => {
+    const client = mockClient();
+    await findTool("transaction_status").handler(
+      { transactionID: "  ", originalConversationID: "OC1", ...urls },
+      client
+    );
+    const payload = vi.mocked(client.transactionStatus.query).mock.calls[0][0];
+    expect(payload).toMatchObject({ OriginalConversationID: "OC1" });
+    expect(payload).not.toHaveProperty("TransactionID");
   });
 });
 

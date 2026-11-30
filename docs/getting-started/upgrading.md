@@ -16,6 +16,7 @@ endpoint path is the same as in 1.0, so an upgrade needs no server-side change.
 | `client.getEndpoint("NOPE")` (TypeScript) | returned `""` and sent the request to the base URL | throws `ValidationError` listing the known keys | code that relied on the empty string |
 | B2C `OriginatorConversationID` | optional and auto-generated when omitted | required merchant-generated field; missing or blank fails before HTTP and the supplied value is serialized verbatim | all B2C callers, including MCP `b2c_payment` |
 | STK `Password`/`Timestamp` | could be absent when no passkey was configured | fail before HTTP unless a passkey is configured or both explicit values are supplied; generated and explicit values are validated | STK Push/Query callers and TypeScript CLI users |
+| Transaction Status identifiers | either identifier optional; both accepted; MCP sent empty strings | exactly one of `TransactionID` or `OriginalConversationID` required; neither, both, or blank-only fails before HTTP and only the chosen identifier is serialized | Python/TypeScript Transaction Status callers and MCP `transaction_status` |
 
 The money change covers the STK callback `amount`, `AccountInfo` balances,
 transaction-status amounts, and the callbacks they are parsed into — see

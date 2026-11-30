@@ -11,9 +11,20 @@ export class TransactionStatusService {
   constructor(private readonly client: MpesaApiClient) {}
 
   async query(request: TransactionStatusRequest): Promise<TransactionStatusResponse> {
-    if (!request.TransactionID && !request.OriginalConversationID) {
+    const hasTransactionId =
+      typeof request.TransactionID === "string" &&
+      request.TransactionID.trim().length > 0;
+    const hasOriginalConversationId =
+      typeof request.OriginalConversationID === "string" &&
+      request.OriginalConversationID.trim().length > 0;
+    if (!hasTransactionId && !hasOriginalConversationId) {
       throw new ValidationError(
         "Either TransactionID or OriginalConversationID is required",
+      );
+    }
+    if (hasTransactionId && hasOriginalConversationId) {
+      throw new ValidationError(
+        "Provide exactly one of TransactionID or OriginalConversationID, not both",
       );
     }
     const config = this.client.getConfig();
@@ -27,6 +38,14 @@ export class TransactionStatusService {
       SecurityCredential: credentials.securityCredential,
       Initiator: credentials.initiator,
     };
+    // AC-16: exactly one identifier reaches the wire; a blank or absent
+    // identifier is omitted rather than serialized as an empty string.
+    if (!hasTransactionId) {
+      delete payload.TransactionID;
+    }
+    if (!hasOriginalConversationId) {
+      delete payload.OriginalConversationID;
+    }
     return this.client.post<TransactionStatusResponse>(
       this.client.getEndpoint("TRANSACTION_STATUS"),
       payload,

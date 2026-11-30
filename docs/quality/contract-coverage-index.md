@@ -44,7 +44,7 @@ Milestones are taken from `plans/05-testing-strategy.md` via the AC-to-test map.
 | FR-09 | AC-13 | `async.credential-derivation-parity` | M6 | planned |
 | FR-10 | AC-14 | `async.accessor-surface` | M6 | planned |
 | FR-11 | AC-15 | `ts.initiator-security-fail-fast` | M2 | verified offline in C2.4 |
-| FR-12 | AC-16 | `status.exactly-one-identifier` | M2 | planned |
+| FR-12 | AC-16 | `status.exactly-one-identifier` | M2 | verified offline in C2.5 |
 | FR-13 | AC-17 | `serialization.shared-fixture` | M5, M6 | planned |
 | FR-14 | AC-18, AC-19 | `errors.wrapped-parse-failures`, `errors.reject-invalid-success-payload` | M6 | planned |
 | FR-15 | AC-20 | `b2b-express.result-code-normalization` | M5 | planned |
@@ -97,7 +97,7 @@ Baseline starting points are existing files only; no AC is claimed satisfied by 
 | AC-13 | FR-09 | `async.credential-derivation-parity` for `b2pochi`/`tax_remittance` | M6 | `test_async_client.py` | planned |
 | AC-14 | FR-10 | `async.accessor-surface` docs vs `AsyncMpesa` | M6 | `test_async_pipeline.py` | planned |
 | AC-15 | FR-11 | `ts.initiator-security-fail-fast` four-operation matrix | M2 | `initiator-security-fail-fast.test.ts` | verified offline in C2.4 |
-| AC-16 | FR-12 | `status.exactly-one-identifier` (Python, TS, MCP) | M2 | `test_client.py`, `transaction-status.test.ts`, `mcp/tests/tools.test.ts` | planned |
+| AC-16 | FR-12 | `status.exactly-one-identifier` (Python, TS, MCP) | M2 | `test_transaction_status_exactly_one.py`, `transaction-status.test.ts`, `tools.test.ts` | verified offline in C2.5 |
 | AC-17 | FR-13 | `serialization.shared-fixture` (absent, zero, false, null) | M5, M6 | `test_b2c_originator_optional.py`, `services.test.ts` | planned |
 | AC-18 | FR-14 | `errors.wrapped-parse-failures` | M6 | `test_exceptions.py`, `errors.test.ts` | planned |
 | AC-19 | FR-14 | `errors.reject-invalid-success-payload` | M6 | `test_exceptions.py`, `errors.test.ts` | planned |

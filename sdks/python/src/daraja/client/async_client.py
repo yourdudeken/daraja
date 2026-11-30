@@ -732,7 +732,9 @@ class AsyncMpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = await self._post("TRANSACTION_STATUS", request.model_dump())
+        result = await self._post(
+            "TRANSACTION_STATUS", request.model_dump(exclude_none=True)
+        )
         return TransactionStatusResponse(**result)
 
     async def account_balance(

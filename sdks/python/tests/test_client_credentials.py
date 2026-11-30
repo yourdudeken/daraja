@@ -222,6 +222,7 @@ class TestServiceAutoInject:
             client.transaction_status(
                 {
                     "CommandID": "TransactionStatusQuery",
+                    "TransactionID": "T1",
                     "PartyA": 600998,
                     "IdentifierType": 1,
                     "Remarks": "test",
