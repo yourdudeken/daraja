@@ -1,5 +1,5 @@
 import { MpesaApiClient } from "../client/client.js";
-import { Validation } from "../utils/index.js";
+import { resolveInitiatorSecurityValues, Validation } from "../utils/index.js";
 import type { B2CRequest, B2CResponse, B2CCallbackPayload } from "../types/index.js";
 
 export class B2CService {
@@ -14,10 +14,16 @@ export class B2CService {
     );
     Validation.requiredString(request.QueueTimeOutURL, "QueueTimeOutURL");
     const config = this.client.getConfig();
+    const credentials = resolveInitiatorSecurityValues(
+      request.InitiatorName,
+      request.SecurityCredential,
+      config,
+      "InitiatorName",
+    );
     const payload: B2CRequest = {
       ...request,
-      SecurityCredential: request.SecurityCredential || config.securityCredential,
-      InitiatorName: request.InitiatorName || config.initiatorName,
+      SecurityCredential: credentials.securityCredential,
+      InitiatorName: credentials.initiator,
     };
     return this.client.post<B2CResponse>(
       this.client.getEndpoint("B2C"),

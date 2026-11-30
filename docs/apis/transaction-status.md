@@ -77,7 +77,7 @@ const response = await mpesa.transactionStatus.query({
 
 ## Notes
 
-- `Initiator` and `SecurityCredential` are auto-filled from the SDK configuration when omitted.
+- `Initiator` and `SecurityCredential` are auto-filled from the SDK configuration when omitted; request values take precedence. TypeScript fails before HTTP with a field-only `ValidationError` if either value is absent from both the request and resolved config.
 - The status is delivered asynchronously via the `ResultURL` callback.
 - Provide either `TransactionID` or `OriginalConversationID` — at least one is required to identify the transaction.
 - `IdentifierType` defaults to `4` (organization short code).

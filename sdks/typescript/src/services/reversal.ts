@@ -1,5 +1,5 @@
 import { MpesaApiClient } from "../client/client.js";
-import { Validation } from "../utils/index.js";
+import { resolveInitiatorSecurityValues, Validation } from "../utils/index.js";
 import type { ReversalRequest, ReversalResponse, MpesaResult } from "../types/index.js";
 
 export class ReversalService {
@@ -8,10 +8,15 @@ export class ReversalService {
   async reverse(request: ReversalRequest): Promise<ReversalResponse> {
     Validation.requiredString(request.TransactionID, "TransactionID");
     const config = this.client.getConfig();
+    const credentials = resolveInitiatorSecurityValues(
+      request.Initiator,
+      request.SecurityCredential,
+      config,
+    );
     const payload: ReversalRequest = {
       ...request,
-      SecurityCredential: request.SecurityCredential || config.securityCredential,
-      Initiator: request.Initiator || config.initiatorName,
+      SecurityCredential: credentials.securityCredential,
+      Initiator: credentials.initiator,
       RecieverIdentifierType: request.RecieverIdentifierType ?? "11",
     };
     return this.client.post<ReversalResponse>(

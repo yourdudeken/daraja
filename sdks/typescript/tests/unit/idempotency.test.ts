@@ -415,6 +415,8 @@ describe("Idempotency de-duplication", () => {
     const client = createClient({
       enableIdempotency: true,
       idempotencyStore: new InMemoryIdempotencyStore(),
+      initiatorName: "test-init",
+      securityCredential: "test-cred",
     });
     const service = new AccountBalanceService(client);
     const request = {

@@ -1,5 +1,5 @@
 import { MpesaApiClient } from "../client/client.js";
-import { Validation } from "../utils/index.js";
+import { resolveInitiatorSecurityValues, Validation } from "../utils/index.js";
 import type {
   AccountBalanceRequest,
   AccountBalanceResponse,
@@ -29,10 +29,15 @@ export class AccountBalanceService {
   async query(request: AccountBalanceRequest): Promise<AccountBalanceResponse> {
     Validation.requiredNumber(request.PartyA, "PartyA");
     const config = this.client.getConfig();
+    const credentials = resolveInitiatorSecurityValues(
+      request.Initiator,
+      request.SecurityCredential,
+      config,
+    );
     const payload: AccountBalanceRequest = {
       ...request,
-      SecurityCredential: request.SecurityCredential || config.securityCredential,
-      Initiator: request.Initiator || config.initiatorName,
+      SecurityCredential: credentials.securityCredential,
+      Initiator: credentials.initiator,
       IdentifierType: request.IdentifierType ?? 4,
     };
     return this.client.post<AccountBalanceResponse>(

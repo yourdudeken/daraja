@@ -80,6 +80,28 @@ export function resolveStkAuthValues(
   return { Password: suppliedPassword, Timestamp: suppliedTimestamp };
 }
 
+/**
+ * Resolve initiator/security credential before any HTTP attempt. Request
+ * values take precedence over configured values; empty strings fall back to
+ * config, while whitespace-only values fail. Errors name fields only.
+ */
+export function resolveInitiatorSecurityValues(
+  requestInitiator: string | undefined,
+  requestSecurityCredential: string | undefined,
+  config: { initiatorName?: string; securityCredential?: string },
+  initiatorField = "Initiator",
+): { initiator: string; securityCredential: string } {
+  const initiator = Validation.requiredString(
+    requestInitiator || config.initiatorName || "",
+    initiatorField,
+  );
+  const securityCredential = Validation.requiredString(
+    requestSecurityCredential || config.securityCredential || "",
+    "SecurityCredential",
+  );
+  return { initiator, securityCredential };
+}
+
 export function generateSecurityCredential(
   password: string,
   certificate: string,

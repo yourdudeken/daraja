@@ -302,6 +302,13 @@ interface MpesaConfig {
 }
 ```
 
+For B2C, reversal, transaction status, and account balance, `Initiator` (or
+`InitiatorName` for B2C) and `SecurityCredential` are resolved from request
+values first, then resolved config; a missing or whitespace-only value in both
+places fails before HTTP with a field-only `ValidationError`. A configured
+`initiatorPassword` is still converted once at client construction into the
+resolved `securityCredential`.
+
 Money-moving `POST`s are attempted once by default. The opt-in above is valid
 only when the caller supplies a non-empty merchant-generated
 `OriginatorConversationID`; no undocumented idempotency header is emitted or

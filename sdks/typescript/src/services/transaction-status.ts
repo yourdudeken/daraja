@@ -1,5 +1,6 @@
 import { MpesaApiClient } from "../client/client.js";
 import { ValidationError } from "../errors/index.js";
+import { resolveInitiatorSecurityValues } from "../utils/index.js";
 import type {
   TransactionStatusRequest,
   TransactionStatusResponse,
@@ -16,10 +17,15 @@ export class TransactionStatusService {
       );
     }
     const config = this.client.getConfig();
+    const credentials = resolveInitiatorSecurityValues(
+      request.Initiator,
+      request.SecurityCredential,
+      config,
+    );
     const payload: TransactionStatusRequest = {
       ...request,
-      SecurityCredential: request.SecurityCredential || config.securityCredential,
-      Initiator: request.Initiator || config.initiatorName,
+      SecurityCredential: credentials.securityCredential,
+      Initiator: credentials.initiator,
     };
     return this.client.post<TransactionStatusResponse>(
       this.client.getEndpoint("TRANSACTION_STATUS"),

@@ -82,7 +82,7 @@ const response = await mpesa.b2c.send({
 ## Notes
 
 - `OriginatorConversationID` is merchant-generated and required; missing or blank values fail before HTTP, and the supplied value is serialized exactly once. The SDK never auto-generates or drops it.
-- `InitiatorName` and `SecurityCredential` are auto-filled from the SDK configuration when omitted.
+- `InitiatorName` and `SecurityCredential` are auto-filled from the SDK configuration when omitted; request values take precedence. TypeScript fails before HTTP with a field-only `ValidationError` if either value is absent from both the request and resolved config.
 - The actual transaction result is delivered asynchronously via the `ResultURL` callback as an `MpesaResult` payload.
 - `QueueTimeOutURL` is the canonical request field and is called if the transaction times out before completion. Callback `ReferenceItem.Key` values named `QueueTimeoutURL` are reference data only and are not a request alias.
 - This API requires an initiator account with B2C permissions enabled on the M-Pesa portal.
