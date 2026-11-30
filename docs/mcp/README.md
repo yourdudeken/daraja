@@ -97,10 +97,10 @@ All endpoints live under the `/api/v1` prefix:
 The server is published to Docker Hub as
 [`yourdudeken/daraja-mcp`](https://hub.docker.com/r/yourdudeken/daraja-mcp) by
 the release workflow when the version in [`mcp/package.json`](../../mcp/package.json)
-changes (tags: `<version>` + `latest`). The image is built with `npm ci` from
-the committed lockfile and depends on the published `daraja-sdk-ts` package —
-the pinned version lives in `mcp/package.json`, so SDK updates are adopted
-deliberately, not coupled to SDK releases.
+changes (tags: `<version>` + `latest`). The image is built from the repository
+root with both committed lockfiles; the Dockerfile builds the workspace
+`daraja-sdk-ts` source before installing the MCP's local file dependency. No
+published SDK version is used.
 
 ```bash
 docker pull yourdudeken/daraja-mcp
@@ -117,8 +117,9 @@ docker compose up mcp
 ```
 
 The MCP server binary itself is not published to npm — it runs from this
-repository or the Docker image. Its SDK dependency (`daraja-sdk-ts`) is
-installed from the npm registry by `npm install`/`npm ci`.
+repository or the Docker image. Its SDK dependency (`daraja-sdk-ts`) is linked
+to `sdks/typescript` by `npm ci`; build that package before installing or
+building the MCP.
 
 ## Environment Variables
 
@@ -153,14 +154,19 @@ These map directly onto the TypeScript SDK's `MpesaConfig` (see
 ## Building from source
 
 ```bash
+# Build the workspace SDK once, then work in mcp/
+npm --prefix ../sdks/typescript ci
+npm --prefix ../sdks/typescript run build
+cd mcp
+
 # Rebuild the TypeScript source
-cd mcp && npm run build
+npm run build
 
 # Validate types
-cd mcp && npm run lint
+npm run lint
 
 # Run unit tests
-cd mcp && npm test
+npm test
 ```
 
 ## License

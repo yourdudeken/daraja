@@ -69,8 +69,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: mcp/package-lock.json
-      - run: npm ci
+          cache-dependency-path: |
+            sdks/typescript/package-lock.json
+            mcp/package-lock.json
+      - name: Install and build workspace SDK
+        working-directory: sdks/typescript
+        run: |
+          npm ci
+          npm run build
+      - name: Install MCP
+        run: npm ci
       - run: npm run lint
       - run: npm run test:coverage
       - run: npm run build

@@ -18,7 +18,10 @@ All HTTP endpoints are versioned under `/api/v1`.
 ## Installation
 
 ```bash
-npm install
+# Build the workspace SDK first (mcp links to ../sdks/typescript)
+npm --prefix ../sdks/typescript ci
+npm --prefix ../sdks/typescript run build
+npm ci
 npm run build
 ```
 
@@ -91,25 +94,23 @@ boundary. The compose file publishes the port on the host's loopback interface
 (`127.0.0.1:3999`) by default; change it to `"${MCP_PORT:-3999}:3999"` to
 expose all host interfaces (keep `MCP_AUTH_REQUIRED=true` in that case).
 
-The MCP depends on the **published** `daraja-sdk-ts` package from the npm
-registry — the exact version is pinned in
-[`package.json`](package.json) (and locked in `package-lock.json`), both
-locally and in the Docker image. SDK changes are adopted deliberately by
-bumping the pinned version in `mcp/package.json`, rather than coupling MCP
-development to the SDK source tree.
+The MCP consumes the **workspace** `daraja-sdk-ts` package through a local
+`file:../sdks/typescript` dependency. `mcp/package.json` and
+`mcp/package-lock.json` link to the repository source; the SDK must be built
+before MCP install or typechecking because its package exports point at the
+generated `dist/` directory. No published SDK version is used.
 
 The release workflow ([`.github/workflows/release.yml`](../../.github/workflows/release.yml))
 builds and pushes the image to Docker Hub whenever the version in
 [`package.json`](package.json) changes, tagging it `daraja-mcp:<version>` and
-`daraja-mcp:latest`. The image is built with `npm ci` from the committed
-lockfile, so it always contains the exact SDK version pinned there. It
+`daraja-mcp:latest`. The build context is the repository root so the Dockerfile
+can build the SDK and install the MCP from both committed lockfiles. It
 requires the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets.
 
-For local image builds, the pinned (already published) SDK version is fetched
-from the npm registry — the image never uses the local SDK source:
+For local image builds, run from the repository root:
 
 ```bash
-docker build -t daraja-mcp ./mcp
+docker build -f mcp/Dockerfile -t daraja-mcp .
 ```
 
 ## Environment Variables

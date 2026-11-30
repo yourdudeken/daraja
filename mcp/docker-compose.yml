@@ -3,8 +3,8 @@ services:
     image: mcp:latest
     container_name: mcp
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: mcp/Dockerfile
     ports:
       # Bind to loopback on the host by default: safe for local use, and a
       # reverse proxy running on the same host can still reach it. Change to

@@ -7,11 +7,10 @@ name: Release
 #   Python SDK     -> python-vX.Y.Z      (PyPI)
 #   MCP Server     -> mcp-vX.Y.Z        (Docker Hub)
 #
-# The MCP release builds a Docker image that depends on the *published*
-# daraja-sdk-ts package. mcp/package.json pins an exact SDK version (and
-# package-lock.json locks it), so the image is built from the committed
-# lockfile with npm ci — no SDK publish ordering is involved. SDK updates
-# are adopted by the MCP deliberately, by bumping the pinned version.
+# The MCP release builds a Docker image from the workspace TypeScript SDK.
+# mcp/package.json uses a local file dependency and package-lock.json links
+# to sdks/typescript, so the SDK is built from repository source before MCP
+# install; no published SDK version or publish ordering is involved.
 #
 # On push to main, the detect job compares each component's manifest version
 # against its latest tag and releases only the components whose version
@@ -214,12 +213,13 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Builds from the committed package.json + package-lock.json, which pin
-      # the published daraja-sdk-ts version (npm ci).
+      # Builds from both committed lockfiles. The Dockerfile builds the
+      # workspace SDK before installing the MCP's local file dependency.
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
-          context: mcp/
+          context: .
+          file: mcp/Dockerfile
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/daraja-mcp:${{ needs.detect.outputs.mcp_version }}
