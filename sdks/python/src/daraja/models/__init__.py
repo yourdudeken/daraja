@@ -273,6 +273,11 @@ class ReversalResponse(BaseModel):
 
 
 class TransactionStatusRequest(BaseModel):
+    # Keep string-rendered validation errors free of request input, which
+    # carries SecurityCredential (NFR-03, AC-23). Structured errors()["input"]
+    # is still deferred to FR-18/C6.3 redaction.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     Initiator: str
     SecurityCredential: str
     CommandID: Literal["TransactionStatusQuery"]

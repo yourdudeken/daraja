@@ -726,12 +726,16 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request.setdefault("SecurityCredential", self._config.security_credential)
             request.setdefault("Initiator", self._config.initiator_name)
-            request = TransactionStatusRequest(**request)
+            data = request
         else:
             if not request.SecurityCredential and self._config.security_credential:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
+            data = request.model_dump()
+        # Rebuild from serialized data: mutated models, model_copy and
+        # model_construct can bypass construction-time validation.
+        request = TransactionStatusRequest(**data)
         result = await self._post(
             "TRANSACTION_STATUS", request.model_dump(exclude_none=True)
         )

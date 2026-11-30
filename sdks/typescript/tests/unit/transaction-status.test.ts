@@ -93,6 +93,22 @@ describe("TransactionStatusService", () => {
       expect(client.post).not.toHaveBeenCalled();
     });
 
+    it.each([
+      { TransactionID: "" },
+      { TransactionID: "   " },
+      { OriginalConversationID: "" },
+      { TransactionID: "", OriginalConversationID: "   " },
+    ])("should reject blank-only identifiers before HTTP: %o", async (identifiers) => {
+      const client = createFakeClient();
+      const service = new TransactionStatusService(client);
+
+      await expect(service.query(baseRequest(identifiers))).rejects.toThrow(
+        ValidationError,
+      );
+
+      expect(client.post).not.toHaveBeenCalled();
+    });
+
     it("should reject a request with both identifiers before HTTP", async () => {
       const client = createFakeClient();
       const service = new TransactionStatusService(client);

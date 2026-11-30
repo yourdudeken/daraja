@@ -772,12 +772,17 @@ class Mpesa:
         if isinstance(request, dict):
             request.setdefault("SecurityCredential", self._config.security_credential)
             request.setdefault("Initiator", self._config.initiator_name)
-            request = TransactionStatusRequest(**request)
+            data = request
         else:
             if not request.SecurityCredential and self._config.security_credential:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
+            data = request.model_dump()
+        # A caller-held model can be mutated after construction, and
+        # model_copy/model_construct bypass validators. Rebuild from the
+        # serialized data so exactly-one is enforced at the call boundary.
+        request = TransactionStatusRequest(**data)
         result = self._post("TRANSACTION_STATUS", request.model_dump(exclude_none=True))
         return TransactionStatusResponse(**result)
 

@@ -6,6 +6,10 @@ Version 2.0 changes the type two SDKs use for money, makes a few silent
 behaviours explicit, and fixes subsystems that did not do what they documented.
 **The wire format is unchanged** — every request field, response field and
 endpoint path is the same as in 1.0, so an upgrade needs no server-side change.
+The one serialization difference is that absent or blank optional request values
+(including a non-selected Transaction Status identifier and an omitted
+`Occasion` in Python) are omitted instead of being sent as `null` or `""`; see
+the changes below.
 
 ### Changes that need a code change
 

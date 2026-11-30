@@ -275,13 +275,17 @@ class TransactionStatusService:
             if self._config:
                 request.setdefault("SecurityCredential", self._config.security_credential)
                 request.setdefault("Initiator", self._config.initiator_name)
-            request = TransactionStatusRequest(**request)
+            data = request
         else:
             if self._config:
                 if not request.SecurityCredential and self._config.security_credential:
                     request.SecurityCredential = self._config.security_credential
                 if not request.Initiator and self._config.initiator_name:
                     request.Initiator = self._config.initiator_name
+            data = request.model_dump()
+        # Rebuild from serialized data so post-construction mutation and
+        # model_copy/model_construct cannot bypass exactly-one validation.
+        request = TransactionStatusRequest(**data)
         result = self._post("TRANSACTION_STATUS", request.model_dump(exclude_none=True))
         return TransactionStatusResponse(**result)
 
