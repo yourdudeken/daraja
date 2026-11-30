@@ -88,8 +88,8 @@ Baseline starting points are existing files only; no AC is claimed satisfied by 
 | AC-04 | FR-03 | `retry.default-one-attempt` mock transient 500 | M2 | `test_retry_backoff.py`, `retry-policy.test.ts` | planned |
 | AC-05 | FR-03 | `retry.b2c-optin-only` allowlist matrix | M2 | `test_idempotency.py`, `idempotency.test.ts` | planned |
 | AC-06 | FR-03 | `breaker.separate-attempts` | M2 | `test_retry_backoff.py` | planned |
-| AC-07 | FR-04 | `stk.python-passkey-fail-closed` | M2 | `test_client.py` | planned |
-| AC-08 | FR-04 | `stk.typescript-explicit-values` | M2 | `stk-push.test.ts`, `services.test.ts` | planned |
+| AC-07 | FR-04 | `stk.python-passkey-fail-closed` and generated-value validation | M2 | `test_stk_fail_closed.py`, `test_idempotency.py`, `test_client.py`, `test_async_client.py`, `test_services.py`, `test_client_credentials.py` | verified offline in C2.3 |
+| AC-08 | FR-04 | `stk.typescript-explicit-values`, generated-value validation, and CLI fail-closed JSON | M2 | `stk-validation.test.ts`, `stk-cli-validation.test.ts`, `services.test.ts`, `idempotency.test.ts`, `cli.test.ts`, `stk-push.test.ts` | verified offline in C2.3 |
 | AC-09 | FR-05 | `bill-manager.appkey-on-every-operation` (no method claim) | M5 | `test_bill_manager.py`, `bill-manager` cases in `services.test.ts` | planned |
 | AC-10 | FR-06 | `balance.six-part-parity` with malformed cases | M5 | `test_account_balance.py`, `account-balance.test.ts` | planned |
 | AC-11 | FR-07 | `lipa-na-bonga.exact-paths` for both SDKs | M5 | `test_lipa_na_bonga.py`, `lipa-na-bonga.test.ts` | planned |

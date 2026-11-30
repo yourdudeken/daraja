@@ -15,6 +15,7 @@ endpoint path is the same as in 1.0, so an upgrade needs no server-side change.
 | `PullTransactionsService(...)` (Python) | `(post, get)` | `(post)` | code that constructs the service itself |
 | `client.getEndpoint("NOPE")` (TypeScript) | returned `""` and sent the request to the base URL | throws `ValidationError` listing the known keys | code that relied on the empty string |
 | B2C `OriginatorConversationID` | optional and auto-generated when omitted | required merchant-generated field; missing or blank fails before HTTP and the supplied value is serialized verbatim | all B2C callers, including MCP `b2c_payment` |
+| STK `Password`/`Timestamp` | could be absent when no passkey was configured | fail before HTTP unless a passkey is configured or both explicit values are supplied; generated and explicit values are validated | STK Push/Query callers and TypeScript CLI users |
 
 The money change covers the STK callback `amount`, `AccountInfo` balances,
 transaction-status amounts, and the callbacks they are parsed into — see
@@ -37,6 +38,12 @@ requests are unaffected.
   single-attempt, so callers must opt in explicitly for the narrow B2C case.
   The flag is top-level; a nested flag inside `retryAllowlist` was never honored
   and has been removed.
+- **STK Push/Query fail closed before HTTP.** A passkey or both explicit
+  `Password`/`Timestamp` values are required. Empty values are a generation
+  sentinel only with a passkey; generated and explicit values must have a
+  14-digit timestamp and a base64 password decoding to the shortcode, a non-empty
+  middle segment, and the timestamp. Errors are typed and field-only. The
+  TypeScript CLI accepts `--password`/`--timestamp` instead of `--passkey`.
 - **Callback authenticity is a default-on internal SDK policy.** Secret,
   check-value header, algorithm, raw body, and check value must all be explicit;
   a missing or mismatched input rejects the webhook with zero handlers. Direct

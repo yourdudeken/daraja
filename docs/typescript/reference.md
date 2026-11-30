@@ -59,6 +59,8 @@ mpesa.stkPush.query(req)         // Query STK status
 STKPushService.parseCallback(payload)  // static method -> STKCallbackResult
 ```
 
+Both methods validate `Password`/`Timestamp` before HTTP. With a configured `passkey`, leaving both empty generates and validates them; otherwise supply both explicitly. Invalid values throw `ValidationError` with field-only messages.
+
 ### C2BService
 
 ```typescript
@@ -529,7 +531,7 @@ mpesa <command> [options]
 | `transaction-status` | Query transaction status |
 | `account-balance` | Query account balance |
 
-Common flags: `--env sandbox|production`, `--consumer-key`, `--consumer-secret`, plus command-specific options (`--shortcode`, `--passkey`, `--phone`, `--amount`, `--checkout-id`, `--callback`, `--reference`, `--description`, `--transaction-id`, `--initiator`, `--credential`, `--identifier-type`, `--timeout`, `--result`).
+Common flags: `--env sandbox|production`, `--consumer-key`, `--consumer-secret`, plus command-specific options (`--shortcode`, `--passkey`, `--password`, `--timestamp`, `--phone`, `--amount`, `--checkout-id`, `--callback`, `--reference`, `--description`, `--transaction-id`, `--initiator`, `--credential`, `--identifier-type`, `--timeout`, `--result`). For `stk-push` and `stk-query`, `--passkey` is optional when both `--password` and `--timestamp` are supplied; the two explicit values are validated before any token or STK HTTP request. STK validation errors include `errorType: "ValidationError"` in CLI JSON output and name fields only. Non-validation failures emit a static `error: "Request failed"` plus `errorType` and, when available, `requestId`; provider response-body text is not copied into CLI JSON.
 
 ---
 

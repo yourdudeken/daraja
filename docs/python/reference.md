@@ -32,8 +32,8 @@ Every method accepts either a typed Pydantic request model or a plain dict.
 
 | Method | Request | Response | Notes |
 |--------|---------|----------|-------|
-| `stk_push(req)` | `STKPushRequest` | `STKPushResponse` | Auto-generates password/timestamp if passkey set |
-| `stk_query(req)` | `STKQueryRequest` | `STKQueryResponse` | Same password auto-generation |
+| `stk_push(req)` | `STKPushRequest` | `STKPushResponse` | Auto-generates and validates password/timestamp if passkey set; explicit values are validated and accepted without a passkey |
+| `stk_query(req)` | `STKQueryRequest` | `STKQueryResponse` | Same password/timestamp validation and passkey generation |
 | `c2b_register_url(req)` | `C2BRegisterURLRequest` | `C2BResponse` | |
 | `c2b_simulate(req)` | `C2BSimulateRequest` | `C2BResponse` | |
 | `b2c(req)` | `B2CRequest` | `B2CResponse` | Auto-fills SecurityCredential, InitiatorName from config |
@@ -240,7 +240,7 @@ Pydantic model. All fields:
 | `consumer_key` | `str` | required | |
 | `consumer_secret` | `str` | required | |
 | `environment` | `"sandbox" \| "production"` | `"sandbox"` | |
-| `passkey` | `str \| None` | `None` | Required for STK Push |
+| `passkey` | `str \| None` | `None` | Required for STK generation; callers may instead supply validated explicit `Password`/`Timestamp` |
 | `initiator_name` | `str \| None` | `None` | |
 | `initiator_password` | `str \| None` | `None` | Used to derive security_credential |
 | `security_credential` | `str \| None` | `None` | Auto-generated from initiator_password if not set |

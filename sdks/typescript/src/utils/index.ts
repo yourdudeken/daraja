@@ -63,6 +63,9 @@ export function resolveStkAuthValues(
     throw new ValidationError("STK Password must be valid base64");
   }
   const decoded = decodedBytes.toString("utf8");
+  if (!Buffer.from(decoded, "utf8").equals(decodedBytes)) {
+    throw new ValidationError("STK Password must be valid base64");
+  }
   const prefix = String(shortcode);
   if (!decoded.startsWith(prefix) || !decoded.endsWith(suppliedTimestamp)) {
     throw new ValidationError("STK Password is inconsistent with BusinessShortCode/Timestamp");

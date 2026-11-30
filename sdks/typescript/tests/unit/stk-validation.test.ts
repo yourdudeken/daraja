@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import nock from "nock";
 import { MpesaApiClient } from "../../src/client/client.js";
+import { SANDBOX_BASE_URL } from "../../src/environment.js";
 import { ValidationError } from "../../src/errors/index.js";
 import { STKPushService } from "../../src/services/stk-push.js";
 import type {
@@ -10,7 +11,7 @@ import type {
   STKQueryRequest,
 } from "../../src/types/index.js";
 
-const BASE = "https://sandbox.safaricom.co.ke";
+const BASE = SANDBOX_BASE_URL;
 const PUSH_PATH = "/mpesa/stkpush/v1/processrequest";
 const QUERY_PATH = "/mpesa/stkpushquery/v1/query";
 const SHORTCODE = 174379;
@@ -18,6 +19,7 @@ const PASSKEY = "UNIQUE_PK_VALUE";
 const TIMESTAMP = "20260101093000";
 const TIMESTAMP_13 = TIMESTAMP.slice(0, 13);
 const NON_DIGIT_TIMESTAMP = "2026010X093000";
+const UNICODE_DIGIT_TIMESTAMP = "١٢٣٤٥٦٧٨٩٠١٢٣٤";
 const EXPLICIT_MIDDLE = "SYNTHETIC_MIDDLE";
 const BAD_MIDDLE = "SHOULD_NOT_APPEAR_IN_ERROR";
 const CONSUMER_SECRET = "SENSITIVE_CONSUMER_SECRET";
@@ -32,6 +34,8 @@ const EXPLICIT_PASSWORD = Buffer.from(
 const UNPADDED_PASSWORD = Buffer.from(`${SHORTCODE}MID${TIMESTAMP}`)
   .toString("base64")
   .replace(/=+$/, "");
+const NON_CANONICAL_BASE64_PASSWORD = "MTc0Mzc5TUlEMjAyNjAxMDEwOTMwMDD=";
+const INVALID_UTF8_PASSWORD = "MTc0Mzc5/zIwMjYwMTAxMDkzMDAw";
 const BAD_BASE64_PASSWORD = "not-base64!!!";
 const WRONG_SHORTCODE_PASSWORD = Buffer.from(
   `999999${EXPLICIT_MIDDLE}${TIMESTAMP}`,
@@ -68,6 +72,8 @@ const FORBIDDEN_TOKENS = [
   ACCESS_TOKEN,
   EXPLICIT_PASSWORD,
   BAD_BASE64_PASSWORD,
+  NON_CANONICAL_BASE64_PASSWORD,
+  INVALID_UTF8_PASSWORD,
   WRONG_SHORTCODE_PASSWORD,
   EMPTY_MIDDLE_PASSWORD,
   WRONG_SUFFIX_PASSWORD,
@@ -261,6 +267,12 @@ describe("STK auth fail-closed validation", () => {
       fields: ["Timestamp"],
     },
     {
+      id: "timestamp_unicode_digits",
+      password: EXPLICIT_PASSWORD,
+      timestamp: UNICODE_DIGIT_TIMESTAMP,
+      fields: ["Timestamp"],
+    },
+    {
       id: "password_not_base64",
       password: BAD_BASE64_PASSWORD,
       timestamp: TIMESTAMP,
@@ -269,6 +281,18 @@ describe("STK auth fail-closed validation", () => {
     {
       id: "password_missing_padding",
       password: UNPADDED_PASSWORD,
+      timestamp: TIMESTAMP,
+      fields: ["Password"],
+    },
+    {
+      id: "password_non_canonical_base64",
+      password: NON_CANONICAL_BASE64_PASSWORD,
+      timestamp: TIMESTAMP,
+      fields: ["Password"],
+    },
+    {
+      id: "password_invalid_utf8",
+      password: INVALID_UTF8_PASSWORD,
       timestamp: TIMESTAMP,
       fields: ["Password"],
     },

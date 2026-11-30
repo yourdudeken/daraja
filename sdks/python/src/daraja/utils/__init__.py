@@ -45,11 +45,13 @@ def resolve_stk_auth_values(
         supplied_password = generate_password(shortcode, configured_passkey, generated_timestamp)
         supplied_timestamp = generated_timestamp
 
-    if not re.fullmatch(r"\d{14}", supplied_timestamp):
+    if not re.fullmatch(r"[0-9]{14}", supplied_timestamp):
         raise ValidationError("STK Timestamp must be 14 digits")
 
     try:
         decoded_bytes = base64.b64decode(supplied_password, validate=True)
+        if base64.b64encode(decoded_bytes).decode() != supplied_password:
+            raise binascii.Error
         decoded = decoded_bytes.decode("utf-8")
     except (binascii.Error, UnicodeDecodeError, ValueError):
         raise ValidationError("STK Password must be valid base64") from None

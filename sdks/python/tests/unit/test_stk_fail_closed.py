@@ -13,11 +13,12 @@ import respx
 
 from daraja.client import Mpesa
 from daraja.client.async_client import AsyncMpesa
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.exceptions import ValidationError
 from daraja.models import MpesaConfig
 from daraja.services import STKPushService
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 PUSH_PATH = "/mpesa/stkpush/v1/processrequest"
 QUERY_PATH = "/mpesa/stkpushquery/v1/query"
 SHORTCODE = 174379
@@ -25,6 +26,7 @@ PASSKEY = "UNIQUE_PK_VALUE"
 TIMESTAMP = "20260101093000"
 TIMESTAMP_13 = TIMESTAMP[:13]
 NON_DIGIT_TIMESTAMP = "2026010X093000"
+UNICODE_DIGIT_TIMESTAMP = "١٢٣٤٥٦٧٨٩٠١٢٣٤"
 EXPLICIT_MIDDLE = "SYNTHETIC_MIDDLE"
 BAD_MIDDLE = "SHOULD_NOT_APPEAR_IN_ERROR"
 CONSUMER_SECRET = "SENSITIVE_CONSUMER_SECRET"
@@ -37,6 +39,8 @@ EXPLICIT_PASSWORD = base64.b64encode(
 ).decode()
 _PADDED_PASSWORD = base64.b64encode(f"{SHORTCODE}MID{TIMESTAMP}".encode()).decode()
 UNPADDED_PASSWORD = _PADDED_PASSWORD.rstrip("=")
+NON_CANONICAL_BASE64_PASSWORD = "MTc0Mzc5TUlEMjAyNjAxMDEwOTMwMDD="
+INVALID_UTF8_PASSWORD = "MTc0Mzc5/zIwMjYwMTAxMDkzMDAw"
 BAD_BASE64_PASSWORD = "not-base64!!!"
 WRONG_SHORTCODE_PASSWORD = base64.b64encode(
     f"999999{EXPLICIT_MIDDLE}{TIMESTAMP}".encode()
@@ -73,6 +77,8 @@ FORBIDDEN_TOKENS = (
     ACCESS_TOKEN,
     EXPLICIT_PASSWORD,
     BAD_BASE64_PASSWORD,
+    NON_CANONICAL_BASE64_PASSWORD,
+    INVALID_UTF8_PASSWORD,
     WRONG_SHORTCODE_PASSWORD,
     EMPTY_MIDDLE_PASSWORD,
     WRONG_SUFFIX_PASSWORD,
@@ -263,10 +269,27 @@ def test_service_fails_closed_before_post(
             id="timestamp_non_digit",
         ),
         pytest.param(
+            None,
+            EXPLICIT_PASSWORD,
+            UNICODE_DIGIT_TIMESTAMP,
+            ("Timestamp",),
+            id="timestamp_unicode_digits",
+        ),
+        pytest.param(
             None, BAD_BASE64_PASSWORD, TIMESTAMP, ("Password",), id="password_not_base64"
         ),
         pytest.param(
             None, UNPADDED_PASSWORD, TIMESTAMP, ("Password",), id="password_missing_padding"
+        ),
+        pytest.param(
+            None,
+            NON_CANONICAL_BASE64_PASSWORD,
+            TIMESTAMP,
+            ("Password",),
+            id="password_non_canonical_base64",
+        ),
+        pytest.param(
+            None, INVALID_UTF8_PASSWORD, TIMESTAMP, ("Password",), id="password_invalid_utf8"
         ),
         pytest.param(
             None,
