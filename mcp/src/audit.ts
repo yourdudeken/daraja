@@ -92,6 +92,7 @@ export interface ToolCallAudit {
   status: "ok" | "error";
   durationMs: number;
   error?: string;
+  dryRun?: boolean;
 }
 
 export function logToolCall(audit: ToolCallAudit): void {
@@ -104,6 +105,7 @@ export function logToolCall(audit: ToolCallAudit): void {
     args: redact(audit.args),
     // Error strings are scrubbed for inline secrets / embedded MSISDNs.
     ...(audit.error !== undefined ? { error: scrubSecrets(audit.error) } : {}),
+    ...(audit.dryRun === true ? { dryRun: true } : {}),
   };
   console.error(JSON.stringify(entry));
 }

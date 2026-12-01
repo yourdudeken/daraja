@@ -30,13 +30,22 @@ The server exposes a set of **tools** backed by the Daraja TypeScript SDK (22 to
 | `imsi_lookup` | `mpesa.imsi.query()` | Look up IMSI for a phone number |
 | `sim_swap_check` | `mpesa.swap.query()` | Check SIM swap status |
 | `age_on_network` | `mpesa.ageOnNetwork.check()` | Look up SIM registration date |
-| `iot_sim` | `mpesa.iot.*()` | IoT SIM operations (13 sub-operations) |
+| `iot_sim` | `mpesa.iot.*()` | Sandbox-only typed IoT SIM operations (13 sub-operations) |
 | `b2b_express` | `mpesa.b2bExpress.send()` | B2B Express USSD push |
 | `bill_manager` | `mpesa.billManager.*()` | Bill Manager operations |
 | `ratiba` | `mpesa.ratiba.createStandingOrder()` | Create standing orders |
-| `tax_remittance` | `mpesa.taxRemittance.remit()` | Remit tax to KRA |
+| `tax_remittance` | *(none in this build)* | Fail-closed sandbox-only placeholder; no SDK call (`D-05`) |
 | `b2c_hakikisha` | `mpesa.b2cHakikisha.validate()` | Validate customer identity before a B2C payout |
 | `c2b_hakikisha` | `C2BHakikishaHandler.buildResponse()` | Build a C2B Hakikisha validation response payload |
+
+Tool adapters are typed against the workspace TypeScript SDK `2.0.0` (`D-04`)
+and contain no `as never` forwarding casts. Multi-operation tools emit typed
+per-operation JSON Schema `oneOf` variants. `c2b_simulate`, `tax_remittance`, and
+`iot_sim` are sandbox-only and absent from production tool lists even when
+allowlisted. `tax_remittance` is fail-closed (`D-05`) and sends no SDK call;
+`IOT_MANAGE` is Python/legacy parity nomenclature only (`D-06`), not an official
+v3 MCP operation. No tool mints or returns bearer tokens, and no token-health
+tool is included (`D-11`).
 
 ## Installation
 

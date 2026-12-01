@@ -22,12 +22,14 @@ import { ratibaTool } from "./ratiba.js";
 import { taxRemittanceTool } from "./tax-remittance.js";
 import { b2cHakikishaTool } from "./b2c-hakikisha.js";
 import { c2bHakikishaTool } from "./c2b-hakikisha.js";
+import type { JsonSchemaProperty, JsonSchemaVariant } from "./validate.js";
 
 export interface Tool {
   name: string;
   description: string;
-  inputSchema: Record<string, unknown>;
+  inputSchema: Record<string, JsonSchemaProperty>;
   required?: string[];
+  inputSchemaVariants?: readonly JsonSchemaVariant[];
   handler: (input: Record<string, unknown>, client: Mpesa) => Promise<unknown>;
 }
 
@@ -54,7 +56,24 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /** Tools that are only meaningful against the M-Pesa sandbox. */
-export const SANDBOX_ONLY_TOOLS: ReadonlySet<string> = new Set(["c2b_simulate"]);
+export const SANDBOX_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  "c2b_simulate",
+  "tax_remittance",
+  "iot_sim",
+]);
+
+/** Tools that submit, reverse, schedule, or administer money movement. */
+export const MONEY_TOOLS: ReadonlySet<string> = new Set([
+  "stk_push",
+  "c2b_simulate",
+  "b2c_payment",
+  "b2b_payment",
+  "reversal",
+  "b2b_express",
+  "bill_manager",
+  "ratiba",
+  "tax_remittance",
+]);
 
 export function applyToolPolicy(
   tools: Tool[],

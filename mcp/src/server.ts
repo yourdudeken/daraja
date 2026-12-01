@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
   CallToolRequestSchema,
@@ -5,8 +6,13 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Mpesa } from "daraja-sdk-ts";
 import type { ToolPolicy } from "./config.js";
-import { logToolCall } from "./audit.js";
-import { applyToolPolicy, getAllTools, type Tool } from "./tools/index.js";
+import { logToolCall, redact } from "./audit.js";
+import {
+  applyToolPolicy,
+  getAllTools,
+  MONEY_TOOLS,
+  type Tool,
+} from "./tools/index.js";
 import { VERSION } from "./version.js";
 
 export interface CreateServerOptions {
@@ -14,6 +20,29 @@ export interface CreateServerOptions {
   policy?: ToolPolicy;
   /** M-Pesa environment; sandbox-only tools (e.g. c2b_simulate) are hidden in production. */
   environment?: string;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const left = createHash("sha256").update(a).digest();
+  const right = createHash("sha256").update(b).digest();
+  return timingSafeEqual(left, right);
+}
+
+/**
+ * Validation-only client. Tool adapters build typed SDK requests and call these
+ * methods; the recursive proxy records no money movement and allows the real
+ * validation path to run in dry-run mode.
+ */
+function createDryRunClient(): Mpesa {
+  let proxy: unknown;
+  proxy = new Proxy(
+    () => Promise.resolve({}),
+    {
+      get: (_target, property) => (property === "then" ? undefined : proxy),
+      apply: () => Promise.resolve({}),
+    },
+  );
+  return proxy as Mpesa;
 }
 
 export function createServer(client: Mpesa, options: CreateServerOptions = {}): Server {
@@ -27,16 +56,49 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
   const tools: Tool[] = applyToolPolicy(getAllTools(), options.policy, environment);
   const toolMap = new Map(tools.map((t) => [t.name, t]));
 
+  const dryRun = options.policy?.dryRun === true;
+  const confirmationToken = options.policy?.confirmationToken;
+  const requireConfirmation = environment !== "sandbox" && !dryRun;
+
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: tools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: {
-        type: "object" as const,
-        properties: t.inputSchema,
-        required: t.required ?? [],
-      },
-    })),
+    tools: tools.map((t) => {
+      const needsConfirmation = requireConfirmation && MONEY_TOOLS.has(t.name);
+      const confirmationProperty = {
+        confirmationToken: {
+          type: "string",
+          description: "Operator-issued token proving human approval for this production call",
+        },
+      };
+      const properties = needsConfirmation
+        ? { ...t.inputSchema, ...confirmationProperty }
+        : t.inputSchema;
+      const required = needsConfirmation
+        ? [...(t.required ?? []), "confirmationToken"]
+        : t.required ?? [];
+      const inputSchema: Record<string, unknown> = {
+        type: "object",
+        properties,
+        required,
+        additionalProperties: false,
+      };
+      if (t.inputSchemaVariants) {
+        inputSchema.oneOf = t.inputSchemaVariants.map((variant) => ({
+          type: "object",
+          properties: needsConfirmation
+            ? { ...variant.properties, ...confirmationProperty }
+            : variant.properties,
+          required: needsConfirmation
+            ? [...variant.required, "confirmationToken"]
+            : [...variant.required],
+          additionalProperties: false,
+        }));
+      }
+      return {
+        name: t.name,
+        description: t.description,
+        inputSchema,
+      };
+    }),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -51,9 +113,49 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
     }
 
     const callArgs = args ?? {};
+    const gatedMoneyCall = environment !== "sandbox" && MONEY_TOOLS.has(name);
     const startedAt = Date.now();
     try {
-      const result = await tool.handler(callArgs, client);
+      if (gatedMoneyCall && dryRun) {
+        // Run the tool's typed validation against a non-moving client, then
+        // return only a redacted plan. No SDK service method reaches Daraja.
+        await tool.handler(callArgs, createDryRunClient());
+        logToolCall({
+          tool: name,
+          args: callArgs,
+          status: "ok",
+          durationMs: Date.now() - startedAt,
+          dryRun: true,
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                { dryRun: true, tool: name, arguments: redact(callArgs) },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      }
+
+      if (gatedMoneyCall) {
+        const supplied = callArgs.confirmationToken;
+        if (
+          typeof supplied !== "string" ||
+          confirmationToken === undefined ||
+          !constantTimeEqual(supplied, confirmationToken)
+        ) {
+          throw new Error(
+            "confirmationToken is required for money-moving tools in production",
+          );
+        }
+      }
+
+      const { confirmationToken: _confirmationToken, ...handlerArgs } = callArgs;
+      const result = await tool.handler(handlerArgs, client);
       logToolCall({
         tool: name,
         args: callArgs,

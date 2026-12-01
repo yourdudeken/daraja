@@ -213,19 +213,27 @@ Each tool wraps the corresponding `daraja-sdk-ts` service method:
 | `b2b_express` | `mpesa.b2bExpress.send()` | B2B Express USSD push |
 | `bill_manager` | `mpesa.billManager.*()` | Bill Manager operations |
 | `ratiba` | `mpesa.ratiba.createStandingOrder()` | Create standing orders |
-| `tax_remittance` | `mpesa.taxRemittance.remit()` | Remit tax to KRA |
+| `tax_remittance` | *(none in this build)* | Fail-closed sandbox-only placeholder; no SDK call (`D-05`) |
 | `query_org_info` | `mpesa.queryOrgInfo.query()` | Query organization info |
 | `validate_phone` | `mpesa.mobileNumberValidation.validate()` | Validate phone number (KYC) |
 | `imsi_lookup` | `mpesa.imsi.query()` | Look up IMSI for a phone number |
 | `sim_swap_check` | `mpesa.swap.query()` | Check SIM swap status |
 | `age_on_network` | `mpesa.ageOnNetwork.check()` | Look up SIM registration date |
-| `iot_sim` | `mpesa.iot.*()` | IoT SIM operations (13 sub-operations) |
+| `iot_sim` | `mpesa.iot.*()` | Sandbox-only typed IoT SIM operations (13 sub-operations) |
 | `b2c_hakikisha` | `mpesa.b2cHakikisha.validate()` | Validate customer identity before a B2C payout |
 | `c2b_hakikisha` | `C2BHakikishaHandler.buildResponse()` | Build a C2B Hakikisha validation response payload |
 
 Tool implementations live in [`mcp/src/tools/`](src/tools/). Each tool declares
 its own `inputSchema` and `required` fields, which the MCP server exposes to
-clients via the `tools/list` capability.
+clients via the `tools/list` capability. Multi-operation tools expose additional
+per-operation schemas as JSON Schema `oneOf` variants.
+
+`c2b_simulate`, `tax_remittance`, and `iot_sim` are sandbox-only: they are never
+registered when the MCP environment is production, even if allowlisted. The
+`tax_remittance` adapter is intentionally fail-closed because official aliases
+and requiredness are unresolved (`D-05`); it sends no request. `IOT_MANAGE` is
+Python/legacy parity nomenclature only (`D-06`) and is not an MCP tool. No tool
+mints or returns bearer tokens, and no token-health tool is included (`D-11`).
 
 ## Development
 

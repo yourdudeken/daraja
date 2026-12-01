@@ -56,6 +56,9 @@ describe("createServer", () => {
         partyA: "254712345678",
         partyB: "174379",
         phoneNumber: "254712345678",
+        accountReference: "Test",
+        transactionDesc: "Test",
+        callbackURL: "https://example.com/callback",
       },
     });
 
@@ -90,6 +93,9 @@ describe("createServer", () => {
         partyA: "254712345678",
         partyB: "174379",
         phoneNumber: "254712345678",
+        accountReference: "Test",
+        transactionDesc: "Test",
+        callbackURL: "https://example.com/callback",
       },
     });
 
@@ -113,6 +119,9 @@ describe("createServer", () => {
         partyA: "254712345678",
         partyB: "174379",
         phoneNumber: "254712345678",
+        accountReference: "Test",
+        transactionDesc: "Test",
+        callbackURL: "https://example.com/callback",
       },
     });
 
@@ -142,11 +151,15 @@ describe("createServer", () => {
     const listed = await client.listTools();
     const names = listed.tools.map((t) => t.name);
     expect(names).not.toContain("c2b_simulate");
+    expect(names).not.toContain("tax_remittance");
+    expect(names).not.toContain("iot_sim");
     expect(names).toContain("stk_push");
 
-    const call = await client.callTool({ name: "c2b_simulate", arguments: {} });
-    expect(call.isError).toBe(true);
-    expect(call.content[0].text).toContain("Unknown tool");
+    for (const name of ["c2b_simulate", "tax_remittance", "iot_sim"]) {
+      const call = await client.callTool({ name, arguments: {} });
+      expect(call.isError).toBe(true);
+      expect(call.content[0].text).toContain("Unknown tool");
+    }
   });
 
   it("surfaces input-validation failures as tool errors", async () => {
@@ -188,8 +201,11 @@ describe("createServer", () => {
         businessShortCode: 174379,
         amount: 1000,
         phoneNumber: "254712345678",
-        partyA: "600984",
+        partyA: "254712345678",
         partyB: "174379",
+        accountReference: "Test",
+        transactionDesc: "Test",
+        callbackURL: "https://example.com/callback",
       },
     });
 
@@ -229,6 +245,9 @@ describe("createServer", () => {
         partyA: "254712345678",
         partyB: "174379",
         phoneNumber: "254712345678",
+        accountReference: "Test",
+        transactionDesc: "Test",
+        callbackURL: "https://example.com/callback",
       },
     });
 

@@ -1,27 +1,20 @@
-import type { Mpesa } from "daraja-sdk-ts";
 import type { Tool } from "./index.js";
-import { assertHttpUrl, assertNonEmptyString, assertNumber } from "./validate.js";
 
+/**
+ * Tax Remittance stays fail-closed under D-05: the official sandbox
+ * documentation records constraints but conflicts on aliases and requiredness.
+ * This adapter intentionally declares no request fields, validates no aliases,
+ * and sends no SDK request. Production exposure is handled by tool policy.
+ */
 export const taxRemittanceTool: Tool = {
   name: "tax_remittance",
-  description: "Remit tax to KRA via M-Pesa. CommandID defaults to PayTaxToKRA. PartyB defaults to 572572 (KRA paybill).",
-  required: ["amount", "partyA", "remarks", "resultURL", "queueTimeOutURL"],
-  inputSchema: {
-    amount: { type: "number", description: "Tax amount to remit" },
-    partyA: { type: "string", description: "Payer's shortcode" },
-    remarks: { type: "string", description: "Transaction remarks" },
-    resultURL: { type: "string", description: "URL for result callback" },
-    queueTimeOutURL: { type: "string", description: "URL for timeout callback" },
-  },
-  handler: async (input, client) => {
-    return client.taxRemittance.remit({
-      Amount: assertNumber(input.amount, "amount", { min: 1 }),
-      PartyA: assertNonEmptyString(input.partyA, "partyA"),
-      Remarks: assertNonEmptyString(input.remarks, "remarks"),
-      ResultURL: assertHttpUrl(input.resultURL, "resultURL"),
-      QueueTimeOutURL: assertHttpUrl(input.queueTimeOutURL, "queueTimeOutURL"),
-      CommandID: "PayTaxToKRA",
-      PartyB: "572572",
-    } as never);
+  description:
+    "Tax remittance is unavailable in this build: canonical field aliases and requiredness are unresolved. No SDK call is sent.",
+  required: [],
+  inputSchema: {},
+  handler: async () => {
+    throw new Error(
+      "tax_remittance is unavailable: canonical field aliases and requiredness are unresolved; no call was sent",
+    );
   },
 };
