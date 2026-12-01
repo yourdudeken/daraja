@@ -8,8 +8,21 @@ vi.mock("daraja-sdk-ts", () => ({
   Mpesa: vi.fn().mockImplementation(() => ({})),
 }));
 
+const STK_ARGS = {
+  businessShortCode: 174379,
+  amount: 1000,
+  partyA: "254712345678",
+  partyB: "174379",
+  phoneNumber: "254712345678",
+  accountReference: "Test",
+  transactionDesc: "Test",
+  callbackURL: "https://example.com/callback",
+};
+
 async function connectClient(mockClient: never, options?: CreateServerOptions) {
-  const server = createServer(mockClient, options);
+  // Handler/audit behavior tests are sandbox-scoped; production confirmation
+  // gating is exercised by the dedicated production tests below.
+  const server = createServer(mockClient, { environment: "sandbox", ...options });
   const client = new Client({ name: "test-client", version: "1.0.0" }, { capabilities: {} });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -265,5 +278,75 @@ describe("createServer", () => {
     expect(audited.error).toBe("API failure");
 
     errorSpy.mockRestore();
+  });
+
+  it("requires a matching confirmation token for production money tools", async () => {
+    const initiate = vi.fn().mockResolvedValue({ CheckoutRequestID: "ws_CO_123" });
+    const { client } = await connectClient({ stkPush: { initiate } } as never, {
+      environment: "production",
+      policy: { readOnly: false, confirmationToken: "operator-issued-token" },
+    });
+
+    const missing = await client.callTool({ name: "stk_push", arguments: STK_ARGS });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0].text).toContain("confirmationToken is required");
+    expect(initiate).not.toHaveBeenCalled();
+
+    const wrong = await client.callTool({
+      name: "stk_push",
+      arguments: { ...STK_ARGS, confirmationToken: "wrong-token" },
+    });
+    expect(wrong.isError).toBe(true);
+    expect(initiate).not.toHaveBeenCalled();
+
+    const approved = await client.callTool({
+      name: "stk_push",
+      arguments: { ...STK_ARGS, confirmationToken: "operator-issued-token" },
+    });
+    expect(approved.isError).toBeFalsy();
+    expect(initiate).toHaveBeenCalledTimes(1);
+    expect(initiate.mock.calls[0][0]).not.toHaveProperty("confirmationToken");
+  });
+
+  it("validates production money calls in dry-run without invoking the SDK", async () => {
+    const initiate = vi.fn().mockResolvedValue({});
+    const { client } = await connectClient({ stkPush: { initiate } } as never, {
+      environment: "production",
+      policy: { readOnly: false, dryRun: true },
+    });
+
+    const result = await client.callTool({ name: "stk_push", arguments: STK_ARGS });
+    expect(result.isError).toBeFalsy();
+    const plan = JSON.parse(result.content[0].text);
+    expect(plan).toMatchObject({ dryRun: true, tool: "stk_push" });
+    expect(plan.arguments.phoneNumber).toContain("*");
+    expect(initiate).not.toHaveBeenCalled();
+
+    const invalid = await client.callTool({
+      name: "stk_push",
+      arguments: { ...STK_ARGS, amount: -5 },
+    });
+    expect(invalid.isError).toBe(true);
+    expect(invalid.content[0].text).toContain("amount must be >= 1");
+    expect(initiate).not.toHaveBeenCalled();
+  });
+
+  it("advertises confirmationToken only for production money calls that need it", async () => {
+    const confirmed = await connectClient({} as never, {
+      environment: "production",
+      policy: { readOnly: false, confirmationToken: "operator-issued-token" },
+    });
+    const listed = await confirmed.client.listTools();
+    const stkPush = listed.tools.find((t) => t.name === "stk_push")!;
+    expect(stkPush.inputSchema.required).toContain("confirmationToken");
+    expect(stkPush.inputSchema.properties).toHaveProperty("confirmationToken");
+
+    const dry = await connectClient({} as never, {
+      environment: "production",
+      policy: { readOnly: false, dryRun: true },
+    });
+    const dryListed = await dry.client.listTools();
+    const dryStkPush = dryListed.tools.find((t) => t.name === "stk_push")!;
+    expect(dryStkPush.inputSchema.required).not.toContain("confirmationToken");
   });
 });

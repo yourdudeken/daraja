@@ -22,6 +22,8 @@
  * prefix cannot be detected reliably; such values must not be logged at all.
  */
 
+import { requestContext } from "./request-context.js";
+
 // Key names that denote a secret. Also used inside the free-text pair regex.
 const SECRET_NAMES = "password|secret|credential|token|api[-_]?key|authorization|passkey|consumer";
 
@@ -93,15 +95,24 @@ export interface ToolCallAudit {
   durationMs: number;
   error?: string;
   dryRun?: boolean;
+  /** How the call was authorized; never carries the token value itself. */
+  mode?: "confirmed" | "dry-run" | "normal";
+  environment?: string;
 }
 
 export function logToolCall(audit: ToolCallAudit): void {
+  const context = requestContext();
   const entry = {
     timestamp: new Date().toISOString(),
     event: "tool.call",
+    ...(context.requestId ? { requestId: context.requestId } : {}),
+    ...(audit.environment ?? context.environment
+      ? { environment: audit.environment ?? context.environment }
+      : {}),
     tool: audit.tool,
     status: audit.status,
     durationMs: audit.durationMs,
+    ...(audit.mode ? { mode: audit.mode } : {}),
     args: redact(audit.args),
     // Error strings are scrubbed for inline secrets / embedded MSISDNs.
     ...(audit.error !== undefined ? { error: scrubSecrets(audit.error) } : {}),

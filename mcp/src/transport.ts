@@ -1,9 +1,12 @@
 import express from "express";
 import rateLimit from "express-rate-limit";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { scrubSecrets } from "./audit.js";
+import { requestContext, runWithRequestContext } from "./request-context.js";
 
 /** API version prefix — all MCP endpoints live under /api/v{version} */
 const API_VERSION = "v1";
@@ -30,6 +33,8 @@ export interface TransportOptions {
   allowedOrigins?: string[];
   /** Allowlist of hosts for Host header validation. */
   allowedHosts?: string[];
+  /** M-Pesa environment recorded in structured diagnostics. */
+  environment?: string;
 }
 
 /** A live Streamable HTTP session, bound to the credential that created it. */
@@ -63,6 +68,7 @@ function checkAuth(req: express.Request, res: express.Response, options: Transpo
 
   const tokens = resolveTokens(options);
   if (tokens.length === 0) {
+    logDenied(req, "credential", 401);
     res.status(401).json({ error: "Unauthorized: no auth token configured" });
     return { ok: false };
   }
@@ -79,6 +85,7 @@ function checkAuth(req: express.Request, res: express.Response, options: Transpo
     }
   }
 
+  logDenied(req, "credential", 401);
   res.status(401).json({ error: "Unauthorized: invalid auth token" });
   return { ok: false };
 }
@@ -87,6 +94,52 @@ function checkAuth(req: express.Request, res: express.Response, options: Transpo
  *  transport layer (the SDK server transport uses the same shape). */
 function jsonRpcError(res: express.Response, status: number, code: number, message: string): void {
   res.status(status).json({ jsonrpc: "2.0", error: { code, message }, id: null });
+}
+
+/** Monotonic, sub-millisecond elapsed time; never reports a misleading zero. */
+function elapsedMs(startedAt: number): number {
+  return Math.max(0.001, Number((performance.now() - startedAt).toFixed(3)));
+}
+
+/** Accept a bounded caller-supplied correlation id, otherwise mint one. */
+function safeRequestId(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return typeof raw === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(raw) ? raw : randomUUID();
+}
+
+/** Reason-coded denial signal. Raw Origin/Host/IP values are never logged. */
+function logDenied(
+  req: express.Request,
+  reason: "origin" | "host" | "credential" | "session" | "session_limit" | "rate_limit",
+  status: number,
+): void {
+  const context = requestContext();
+  console.error(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      event: "http.denied",
+      ...(context.requestId ? { requestId: context.requestId } : {}),
+      ...(context.environment ? { environment: context.environment } : {}),
+      reason,
+      path: req.originalUrl.split("?")[0],
+      statusCode: status,
+    }),
+  );
+}
+
+/** Scrubbed transport failure signal with request correlation. */
+function logError(req: express.Request, event: "http.error", error: unknown): void {
+  const context = requestContext();
+  console.error(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      event,
+      ...(context.requestId ? { requestId: context.requestId } : {}),
+      ...(context.environment ? { environment: context.environment } : {}),
+      path: req.originalUrl.split("?")[0],
+      error: scrubSecrets(error instanceof Error ? error.message : String(error)),
+    }),
+  );
 }
 
 function headerSessionId(req: express.Request): string | undefined {
@@ -120,6 +173,41 @@ export function createHttpTransport(
   // initialize requests cannot overshoot maxSessions.
   let pendingSessions = 0;
 
+  // --- per-request correlation (C4.3 / C4.4 / AC-44) ----------------------
+  // Must run before validation so denied requests carry the same request id
+  // as successful requests and tool-call audit lines.
+  app.use(API_PREFIX, (req, res, next) => {
+    const requestId = safeRequestId(req.headers["x-request-id"]);
+    res.setHeader("x-request-id", requestId);
+    runWithRequestContext({ requestId, environment: options.environment }, () => next());
+  });
+
+  // --- structured request logging (all versioned routes, incl. health) ---
+  // One JSON line per request on stderr, matching the audit log format.
+  // Method/path are captured up-front (and the query string dropped) because
+  // Express restores req.url before the "finish" callback fires.
+  app.use(API_PREFIX, (req, res, next) => {
+    const startedAt = performance.now();
+    const method = req.method;
+    const path = req.originalUrl.split("?")[0];
+    res.on("finish", () => {
+      const context = requestContext();
+      console.error(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          event: "http.request",
+          ...(context.requestId ? { requestId: context.requestId } : {}),
+          ...(context.environment ? { environment: context.environment } : {}),
+          method,
+          path,
+          statusCode: res.statusCode,
+          durationMs: elapsedMs(startedAt),
+        }),
+      );
+    });
+    next();
+  });
+
   // --- Origin/Host validation (FR-42) -----------------------------------
   app.use(API_PREFIX, (req, res, next) => {
     const origin = req.headers.origin as string | undefined;
@@ -127,6 +215,7 @@ export function createHttpTransport(
       if (options.allowedOrigins && options.allowedOrigins.length > 0) {
         const allowed = options.allowedOrigins.some((o) => o === origin || o === "*");
         if (!allowed) {
+          logDenied(req, "origin", 403);
           jsonRpcError(res, 403, -32001, "Forbidden: origin not allowed");
           return;
         }
@@ -139,6 +228,7 @@ export function createHttpTransport(
     if (host && options.allowedHosts && options.allowedHosts.length > 0) {
       const allowed = options.allowedHosts.some((h) => h === host);
       if (!allowed) {
+        logDenied(req, "host", 403);
         jsonRpcError(res, 403, -32001, "Forbidden: host not allowed");
         return;
       }
@@ -152,29 +242,6 @@ export function createHttpTransport(
     next();
   });
 
-  // --- structured request logging (all versioned routes, incl. health) ---
-  // One JSON line per request on stderr, matching the audit log format.
-  // Method/path are captured up-front (and the query string dropped) because
-  // Express restores req.url before the "finish" callback fires.
-  app.use(API_PREFIX, (req, res, next) => {
-    const startedAt = Date.now();
-    const method = req.method;
-    const path = req.originalUrl.split("?")[0];
-    res.on("finish", () => {
-      console.error(
-        JSON.stringify({
-          timestamp: new Date().toISOString(),
-          event: "http.request",
-          method,
-          path,
-          statusCode: res.statusCode,
-          durationMs: Date.now() - startedAt,
-        }),
-      );
-    });
-    next();
-  });
-
   // --- per-IP rate limiting (before auth so brute-force attempts count) ---
   let limiter: express.RequestHandler = (_req, _res, next) => next();
   if (options.rateLimit && options.rateLimit.max && options.rateLimit.max > 0) {
@@ -183,6 +250,14 @@ export function createHttpTransport(
       max: options.rateLimit.max,
       standardHeaders: true,
       legacyHeaders: false,
+      handler: (req, res, _next, rateLimitOptions) => {
+        logDenied(req, "rate_limit", rateLimitOptions.statusCode);
+        res.status(rateLimitOptions.statusCode).json({
+          jsonrpc: "2.0",
+          error: { code: -32029, message: "Too many requests" },
+          id: null,
+        });
+      },
     });
   }
 
@@ -216,10 +291,12 @@ export function createHttpTransport(
       if (sessionId) {
         const session = sessions.get(sessionId);
         if (!session) {
+          logDenied(req, "session", 404);
           jsonRpcError(res, 404, -32001, "Session not found");
           return;
         }
         if (session.token && callerToken !== session.token) {
+          logDenied(req, "credential", 403);
           jsonRpcError(res, 403, -32001, "Session belongs to a different credential");
           return;
         }
@@ -234,6 +311,7 @@ export function createHttpTransport(
         return;
       }
       if (maxSessions > 0 && sessions.size + pendingSessions >= maxSessions) {
+        logDenied(req, "session_limit", 503);
         jsonRpcError(res, 503, -32000, "Session limit reached");
         return;
       }
@@ -263,14 +341,7 @@ export function createHttpTransport(
     } catch (err) {
       // Express 4 does not forward rejections from async handlers, so fail
       // closed here rather than leaving the request hanging.
-      console.error(
-        JSON.stringify({
-          timestamp: new Date().toISOString(),
-          event: "http.error",
-          path: req.originalUrl.split("?")[0],
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      );
+      logError(req, "http.error", err);
       // A transport created for this request that never registered a session
       // (or was already evicted) must be closed so it cannot leak.
       if (
@@ -303,14 +374,7 @@ export function createHttpTransport(
       }
       return;
     }
-    console.error(
-      JSON.stringify({
-        timestamp: new Date().toISOString(),
-        event: "http.error",
-        path: req.originalUrl.split("?")[0],
-        error: err instanceof Error ? err.message : String(err),
-      }),
-    );
+    logError(req, "http.error", err);
     if (!res.headersSent) {
       jsonRpcError(res, 500, -32603, "Internal error");
     } else {
@@ -326,11 +390,17 @@ export function createHttpTransport(
   const sweepSessions = () => {
     if (idleTimeoutMs <= 0) return;
     const cutoff = Date.now() - idleTimeoutMs;
+    let evicted = 0;
     for (const [id, session] of sessions) {
       if (session.lastSeen < cutoff) {
         sessions.delete(id);
+        evicted++;
         void session.transport.close().catch(() => {});
       }
+    }
+    if (evicted > 0) {
+      // Count only: raw session ids are correlatable credentials and are never logged.
+      console.error(JSON.stringify({ timestamp: new Date().toISOString(), event: "session.evicted", count: evicted }));
     }
   };
   // Exposed for deterministic testing of the idle-eviction path.
@@ -361,6 +431,25 @@ export function startHttpTransport(
   const app = createHttpTransport(serverFactory, options);
   const { port, host = "127.0.0.1" } = options;
   const server = app.listen(port, host, () => {
+    const proxyMode =
+      options.trustProxy === undefined
+        ? "unset"
+        : typeof options.trustProxy === "number"
+          ? "hops"
+          : typeof options.trustProxy === "boolean"
+            ? options.trustProxy
+              ? "unsafe-all"
+              : "disabled"
+            : "configured";
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        event: "http.start",
+        ...(options.environment ? { environment: options.environment } : {}),
+        trustProxy: proxyMode,
+        authRequired: options.authRequired !== false,
+      }),
+    );
     console.error(`Daraja MCP server listening on http://${host}:${port}`);
     console.error(`  MCP endpoint:  http://${host}:${port}${API_PREFIX}/mcp (Streamable HTTP)`);
     console.error(`  Health check:  http://${host}:${port}${API_PREFIX}/health`);

@@ -224,15 +224,27 @@ describe("loadMcpServerConfig", () => {
 });
 
 describe("loadToolPolicy", () => {
+  const originalEnv = { ...process.env };
+
   beforeEach(() => {
     delete process.env.MCP_READONLY_MODE;
     delete process.env.MCP_ALLOWED_TOOLS;
+    delete process.env.MCP_DRY_RUN;
+    delete process.env.MCP_CONFIRMATION_TOKEN;
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
   });
 
   it("defaults to full access", () => {
-    delete process.env.MCP_READONLY_MODE;
-    delete process.env.MCP_ALLOWED_TOOLS;
-    expect(loadToolPolicy()).toEqual({ readOnly: false, allowedTools: undefined });
+    expect(loadToolPolicy()).toEqual({
+      readOnly: false,
+      allowedTools: undefined,
+      requireConfirmation: false,
+      dryRun: false,
+      confirmationToken: undefined,
+    });
   });
 
   it("parses read-only mode and the allowlist", () => {
@@ -241,6 +253,31 @@ describe("loadToolPolicy", () => {
     expect(loadToolPolicy()).toEqual({
       readOnly: true,
       allowedTools: ["stk_query", "c2b_simulate"],
+      requireConfirmation: false,
+      dryRun: false,
+      confirmationToken: undefined,
     });
+  });
+
+  it("fails fast in production without a confirmation token or dry-run", () => {
+    expect(() => loadToolPolicy("production")).toThrow(ConfigError);
+    expect(() => loadToolPolicy("production")).toThrow("MCP_CONFIRMATION_TOKEN");
+  });
+
+  it("accepts production dry-run or an operator confirmation token", () => {
+    process.env.MCP_DRY_RUN = "true";
+    expect(loadToolPolicy("production")).toMatchObject({ dryRun: true, requireConfirmation: false });
+
+    delete process.env.MCP_DRY_RUN;
+    process.env.MCP_CONFIRMATION_TOKEN = "operator-issued-token";
+    expect(loadToolPolicy("production")).toMatchObject({
+      dryRun: false,
+      requireConfirmation: true,
+      confirmationToken: "operator-issued-token",
+    });
+  });
+
+  it("does not require confirmation in sandbox", () => {
+    expect(loadToolPolicy("sandbox")).toMatchObject({ requireConfirmation: false, dryRun: false });
   });
 });

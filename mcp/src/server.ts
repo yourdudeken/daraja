@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
   CallToolRequestSchema,
@@ -6,7 +7,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Mpesa } from "daraja-sdk-ts";
 import type { ToolPolicy } from "./config.js";
-import { logToolCall, redact } from "./audit.js";
+import { logToolCall, redact, scrubSecrets } from "./audit.js";
 import {
   applyToolPolicy,
   getAllTools,
@@ -28,6 +29,11 @@ function constantTimeEqual(a: string, b: string): boolean {
   return timingSafeEqual(left, right);
 }
 
+/** Monotonic, sub-millisecond elapsed time; never reports a misleading zero. */
+function elapsedMs(startedAt: number): number {
+  return Math.max(0.001, Number((performance.now() - startedAt).toFixed(3)));
+}
+
 /**
  * Validation-only client. Tool adapters build typed SDK requests and call these
  * methods; the recursive proxy records no money movement and allows the real
@@ -46,7 +52,7 @@ function createDryRunClient(): Mpesa {
 }
 
 export function createServer(client: Mpesa, options: CreateServerOptions = {}): Server {
-  // FR-44: sandbox tools withheld by default when environment omitted -> production-safe
+  // FR-31 / AC-36: sandbox-only tools withheld by default when environment is omitted.
   const environment = options.environment ?? "production";
   const server = new Server(
     { name: "daraja", version: VERSION },
@@ -114,7 +120,7 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
 
     const callArgs = args ?? {};
     const gatedMoneyCall = environment !== "sandbox" && MONEY_TOOLS.has(name);
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     try {
       if (gatedMoneyCall && dryRun) {
         // Run the tool's typed validation against a non-moving client, then
@@ -124,8 +130,10 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
           tool: name,
           args: callArgs,
           status: "ok",
-          durationMs: Date.now() - startedAt,
+          durationMs: elapsedMs(startedAt),
           dryRun: true,
+          mode: "dry-run",
+          environment,
         });
         return {
           content: [
@@ -160,19 +168,23 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
         tool: name,
         args: callArgs,
         status: "ok",
-        durationMs: Date.now() - startedAt,
+        durationMs: elapsedMs(startedAt),
+        mode: gatedMoneyCall ? "confirmed" : "normal",
+        environment,
       });
       return {
         content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = scrubSecrets(error instanceof Error ? error.message : String(error));
       logToolCall({
         tool: name,
         args: callArgs,
         status: "error",
-        durationMs: Date.now() - startedAt,
+        durationMs: elapsedMs(startedAt),
         error: message,
+        mode: gatedMoneyCall ? "confirmed" : "normal",
+        environment,
       });
       return {
         content: [{ type: "text", text: `Error: ${message}` }],

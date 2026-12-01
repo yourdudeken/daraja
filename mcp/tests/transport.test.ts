@@ -90,6 +90,88 @@ describe("createHttpTransport", () => {
     }
   });
 
+  it("rejects origins outside the configured allowlist", async () => {
+    const app = createHttpTransport(mockServerFactory, {
+      port: 0,
+      host: "127.0.0.1",
+      ...AUTH_OPTIONS,
+      allowedOrigins: ["https://operator.example"],
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { server, port } = await listen(app);
+    try {
+      const allowed = await initialize(port, authHeaders({ origin: "https://operator.example" }));
+      expect(allowed.res.status).toBe(200);
+      expect(allowed.res.headers.get("x-request-id")).toBeTruthy();
+
+      const denied = await initialize(port, authHeaders({ origin: "https://evil.example" }));
+      expect(denied.res.status).toBe(403);
+      expect((await denied.res.json()).error.message).toContain("origin not allowed");
+
+      const denial = errorSpy.mock.calls
+        .map((call) => {
+          try {
+            return JSON.parse(String(call[0]));
+          } catch {
+            return null;
+          }
+        })
+        .find((entry) => entry?.event === "http.denied" && entry.reason === "origin");
+      expect(denial).toMatchObject({ statusCode: 403, reason: "origin" });
+      expect(denial.requestId).toBeTruthy();
+      expect(JSON.stringify(denial)).not.toContain("evil.example");
+    } finally {
+      errorSpy.mockRestore();
+      server.close();
+    }
+  });
+
+  it("rejects hosts outside the configured allowlist", async () => {
+    // Node's fetch sets Host from the URL, so use two resolvable names for a
+    // single loopback listener instead of trying to override the header.
+    const probe = http.createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", () => resolve()));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    const app = createHttpTransport(mockServerFactory, {
+      port,
+      host: "127.0.0.1",
+      ...AUTH_OPTIONS,
+      allowedHosts: [`127.0.0.1:${port}`],
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
+    try {
+      const allowed = await initialize(port, authHeaders());
+      expect(allowed.res.status).toBe(200);
+
+      const denied = await fetch(`http://localhost:${port}/api/v1/mcp`, {
+        method: "POST",
+        headers: authHeaders(JSON_HEADERS),
+        body: INITIALIZE_BODY,
+      });
+      expect(denied.status).toBe(403);
+      expect((await denied.json()).error.message).toContain("host not allowed");
+
+      const denial = errorSpy.mock.calls
+        .map((call) => {
+          try {
+            return JSON.parse(String(call[0]));
+          } catch {
+            return null;
+          }
+        })
+        .find((entry) => entry?.event === "http.denied" && entry.reason === "host");
+      expect(denial).toMatchObject({ statusCode: 403, reason: "host" });
+      expect(JSON.stringify(denial)).not.toContain("evil.example");
+    } finally {
+      errorSpy.mockRestore();
+      server.close();
+    }
+  });
+
   it("accepts an x-api-key header when only an API key is configured", async () => {
     const app = createHttpTransport(mockServerFactory, {
       port: 0,

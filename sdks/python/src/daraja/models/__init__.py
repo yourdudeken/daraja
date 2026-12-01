@@ -1,8 +1,9 @@
 import decimal
 import logging
 from decimal import Decimal
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 
+from daraja.exceptions import ValidationError
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -39,6 +40,29 @@ def _parse_decimal(value: Any) -> Decimal:
         return Decimal(str(value))
     except decimal.InvalidOperation as exc:
         raise ValueError(f"not a valid decimal amount: {value!r}") from exc
+
+
+RequestModel = TypeVar("RequestModel", bound=BaseModel)
+
+
+def validate_request(model: type[RequestModel], request: RequestModel | dict[str, Any]) -> RequestModel:
+    """Validate a dict or caller-held model at one SDK boundary.
+
+    Re-serializing a model instance before validation catches post-construction
+    mutation, ``model_copy``, and ``model_construct`` bypasses. The same
+    ``pydantic.ValidationError`` is raised for direct-client and service calls.
+    """
+    data = request.model_dump() if isinstance(request, BaseModel) else request
+    return model.model_validate(data)
+
+
+def to_wire_dict(request: BaseModel) -> dict[str, Any]:
+    """Serialize with the single Python wire policy.
+
+    Required fields and explicit zero/false values are preserved; absent
+    optional fields are omitted rather than emitted as JSON ``null``.
+    """
+    return request.model_dump(exclude_none=True)
 
 
 class RetryConfig(BaseModel):
@@ -86,6 +110,7 @@ class MpesaConfig(BaseModel):
     initiator_name: str | None = None
     initiator_password: str | None = None
     security_credential: str | None = None
+    bill_manager_app_key: str | None = None
     verify_webhook_signature: bool = True
     webhook_secret: str | None = None
     webhook_header: str | None = None
@@ -218,10 +243,57 @@ class C2BValidationRequest(BaseModel):
     MiddleName: str = ""
     LastName: str = ""
 
+    @field_validator("OrgAccountBalance")
+    @classmethod
+    def _blank_for_validation(cls, value: str) -> str:
+        if value.strip():
+            raise ValueError("OrgAccountBalance must be blank for validation callbacks")
+        return value
+
+
+class C2BConfirmationRequest(BaseModel):
+    TransactionType: str
+    TransID: str
+    TransTime: str
+    TransAmount: str
+    BusinessShortCode: str
+    BillRefNumber: str
+    InvoiceNumber: str = ""
+    OrgAccountBalance: str
+    ThirdPartyTransID: str = ""
+    MSISDN: str
+    FirstName: str
+    MiddleName: str = ""
+    LastName: str = ""
+
+    @field_validator("OrgAccountBalance")
+    @classmethod
+    def _present_for_confirmation(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("OrgAccountBalance is required for confirmation callbacks")
+        return value
+
 
 class C2BValidationResponse(BaseModel):
     ResultCode: str
     ResultDesc: str
+
+
+def classify_c2b_payload(payload: dict[str, Any]) -> Literal["c2b:validation", "c2b:confirmation"]:
+    """Classify a C2B callback by typed shape, never by ``TransID`` presence."""
+    if not isinstance(payload, dict):
+        raise ValidationError("C2B callback payload must be a JSON object")
+    try:
+        C2BConfirmationRequest.model_validate(payload)
+    except ValueError:
+        pass
+    else:
+        return "c2b:confirmation"
+    try:
+        C2BValidationRequest.model_validate(payload)
+    except ValueError as exc:
+        raise ValidationError("Ambiguous C2B callback payload") from exc
+    return "c2b:validation"
 
 
 class B2CRequest(BaseModel):
@@ -337,11 +409,12 @@ class AccountBalanceResponse(BaseModel):
 
 
 class AccountInfo(BaseModel):
-    accountName: str = ""
-    currency: str = ""
-    availableBalance: Decimal = Decimal("0")
-    unclearedFunds: Decimal = Decimal("0")
-    reservedFunds: Decimal = Decimal("0")
+    accountName: str
+    currency: str
+    availableBalance: Decimal
+    unclearedFunds: Decimal
+    reservedFunds: Decimal
+    unmappedValue: Decimal
 
 
 class AccountBalanceResult(BaseModel):
@@ -469,6 +542,14 @@ class IMSIResponse(BaseModel):
     lastSwapDate: str = ""
     msisdnRegistrationDate: str = ""
     customerNumber: str = ""
+
+
+class IMSIV2Response(BaseModel):
+    """Repository-derived hashed-only V2 response; V1 age/swap fields are forbidden."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hashedImsi: str
 
 
 class IoTSIMRequest(BaseModel):

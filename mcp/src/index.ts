@@ -18,8 +18,10 @@ if (isDirectExecution || process.env.DARAJA_MCP_MODE) {
 
   const config = loadConfig();
   const client = new Mpesa(config);
-  const policy = loadToolPolicy();
   const environment = config.environment;
+  // Fail fast at startup when production money tools have neither dry-run nor
+  // a confirmation token; otherwise every call would fail at request time.
+  const policy = loadToolPolicy(environment);
 
   if (mode === "http") {
     // Throws ConfigError when auth is required but no credential is set,
@@ -36,6 +38,7 @@ if (isDirectExecution || process.env.DARAJA_MCP_MODE) {
       trustProxy: mcpConfig.trustProxy,
       allowedOrigins: mcpConfig.allowedOrigins,
       allowedHosts: mcpConfig.allowedHosts,
+      environment,
     });
   } else {
     console.error("Daraja MCP server running over stdio");
