@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../src/server.js";
 import type { CreateServerOptions } from "../src/server.js";
+import { applyToolPolicy, type Tool } from "../src/tools/index.js";
 
 vi.mock("daraja-sdk-ts", () => ({
   Mpesa: vi.fn().mockImplementation(() => ({})),
@@ -82,12 +83,57 @@ describe("createServer", () => {
     });
   });
 
-  it("returns an error for unknown tool", async () => {
+  it("returns an error for unknown tool and audits the failure", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const { client } = await connectClient({} as never);
 
     const result = await client.callTool({ name: "does_not_exist", arguments: {} });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain("Unknown tool");
+
+    const audited = errorSpy.mock.calls
+      .map((call) => {
+        try {
+          return JSON.parse(String(call[0]));
+        } catch {
+          return null;
+        }
+      })
+      .find((entry) => entry && entry.event === "tool.call");
+    expect(audited).toMatchObject({
+      tool: "does_not_exist",
+      status: "error",
+      mode: "normal",
+    });
+    expect(audited.durationMs).toBeGreaterThan(0);
+    expect(audited.error).toContain("Unknown tool");
+  });
+
+  it("scrubs and bounds a caller-controlled unknown tool name in the audit", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client } = await connectClient({} as never);
+
+    await client.callTool({ name: "token=abc123secret", arguments: {} });
+    await client.callTool({ name: "254712345678", arguments: {} });
+    await client.callTool({ name: "x".repeat(4096), arguments: {} });
+
+    const tools = errorSpy.mock.calls
+      .map((call) => {
+        try {
+          return JSON.parse(String(call[0]));
+        } catch {
+          return null;
+        }
+      })
+      .filter((entry) => entry && entry.event === "tool.call")
+      .map((entry) => entry.tool as string);
+
+    expect(tools).toHaveLength(3);
+    expect(tools[0]).not.toContain("abc123secret");
+    expect(tools[0]).toContain("[REDACTED]");
+    expect(tools[1]).not.toBe("254712345678");
+    expect(tools[1]).toContain("*");
+    expect(tools[2].length).toBeLessThanOrEqual(128);
   });
 
   it("returns an error when the handler throws", async () => {
@@ -175,6 +221,41 @@ describe("createServer", () => {
     }
   });
 
+  it("does not re-enable sandbox-only tools in production via an allowlist", async () => {
+    const { client } = await connectClient({} as never, {
+      environment: "production",
+      policy: {
+        readOnly: false,
+        allowedTools: ["stk_query", "c2b_simulate", "tax_remittance", "iot_sim"],
+      },
+    });
+
+    const listed = await client.listTools();
+    expect(listed.tools.map((t) => t.name)).toEqual(["stk_query"]);
+
+    for (const name of ["c2b_simulate", "tax_remittance", "iot_sim"]) {
+      const call = await client.callTool({ name, arguments: {} });
+      expect(call.isError).toBe(true);
+      expect(call.content[0].text).toContain("Unknown tool");
+    }
+  });
+
+  it("excludes every IoT tool in production, even one not in the sandbox registry", () => {
+    const syntheticTool = (name: string): Tool => ({
+      name,
+      description: "synthetic adapter",
+      inputSchema: {},
+      handler: async () => ({}),
+    });
+
+    const tools = [syntheticTool("stk_push"), syntheticTool("iot_future"), syntheticTool("IOT_LEGACY")];
+    const filtered = applyToolPolicy(tools, undefined, "production");
+
+    expect(filtered.map((t) => t.name)).toEqual(["stk_push"]);
+    expect(filtered.map((t) => t.name)).not.toContain("iot_future");
+    expect(filtered.map((t) => t.name)).not.toContain("IOT_LEGACY");
+  });
+
   it("surfaces input-validation failures as tool errors", async () => {
     const { client } = await connectClient({} as never);
 
@@ -234,7 +315,7 @@ describe("createServer", () => {
     expect(audited).toBeTruthy();
     expect(audited.tool).toBe("stk_push");
     expect(audited.status).toBe("ok");
-    expect(audited.durationMs).toEqual(expect.any(Number));
+    expect(audited.durationMs).toBeGreaterThan(0);
     expect(audited.args.phoneNumber).toContain("*");
     expect(audited.args.phoneNumber).not.toBe("254712345678");
 
@@ -309,6 +390,7 @@ describe("createServer", () => {
   });
 
   it("validates production money calls in dry-run without invoking the SDK", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const initiate = vi.fn().mockResolvedValue({});
     const { client } = await connectClient({ stkPush: { initiate } } as never, {
       environment: "production",
@@ -322,6 +404,7 @@ describe("createServer", () => {
     expect(plan.arguments.phoneNumber).toContain("*");
     expect(initiate).not.toHaveBeenCalled();
 
+    errorSpy.mockClear();
     const invalid = await client.callTool({
       name: "stk_push",
       arguments: { ...STK_ARGS, amount: -5 },
@@ -329,6 +412,22 @@ describe("createServer", () => {
     expect(invalid.isError).toBe(true);
     expect(invalid.content[0].text).toContain("amount must be >= 1");
     expect(initiate).not.toHaveBeenCalled();
+
+    const audited = errorSpy.mock.calls
+      .map((call) => {
+        try {
+          return JSON.parse(String(call[0]));
+        } catch {
+          return null;
+        }
+      })
+      .find((entry) => entry && entry.event === "tool.call");
+    expect(audited).toMatchObject({
+      tool: "stk_push",
+      status: "error",
+      mode: "dry-run",
+      dryRun: true,
+    });
   });
 
   it("advertises confirmationToken only for production money calls that need it", async () => {

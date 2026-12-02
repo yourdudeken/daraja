@@ -109,18 +109,28 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
+    const startedAt = performance.now();
     const tool = toolMap.get(name);
 
     if (!tool) {
+      const message = `Unknown tool: ${name}`;
+      logToolCall({
+        tool: name,
+        args: args ?? {},
+        status: "error",
+        durationMs: elapsedMs(startedAt),
+        error: scrubSecrets(message),
+        mode: "normal",
+        environment,
+      });
       return {
-        content: [{ type: "text", text: `Unknown tool: ${name}` }],
+        content: [{ type: "text", text: message }],
         isError: true,
       };
     }
 
     const callArgs = args ?? {};
     const gatedMoneyCall = environment !== "sandbox" && MONEY_TOOLS.has(name);
-    const startedAt = performance.now();
     try {
       if (gatedMoneyCall && dryRun) {
         // Run the tool's typed validation against a non-moving client, then
@@ -183,7 +193,8 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
         status: "error",
         durationMs: elapsedMs(startedAt),
         error: message,
-        mode: gatedMoneyCall ? "confirmed" : "normal",
+        mode: gatedMoneyCall ? (dryRun ? "dry-run" : "confirmed") : "normal",
+        ...(gatedMoneyCall && dryRun ? { dryRun: true } : {}),
         environment,
       });
       return {

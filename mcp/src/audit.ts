@@ -109,7 +109,10 @@ export function logToolCall(audit: ToolCallAudit): void {
     ...(audit.environment ?? context.environment
       ? { environment: audit.environment ?? context.environment }
       : {}),
-    tool: audit.tool,
+    // Tool names are usually registry constants, but the unknown-tool branch
+    // logs caller-controlled input. Scrub and bound at the sink so an
+    // adversarial name cannot plant secrets/PII or inflate the log line.
+    tool: scrubSecrets(String(audit.tool)).slice(0, 128),
     status: audit.status,
     durationMs: audit.durationMs,
     ...(audit.mode ? { mode: audit.mode } : {}),

@@ -62,6 +62,20 @@ export const SANDBOX_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "iot_sim",
 ]);
 
+/**
+ * FR-31 / AC-36: production must exclude `tax_remittance` and *every* IoT tool.
+ * The check is structural (not only registry-driven) so a future IoT adapter is
+ * excluded by default even if it is added to the registry without updating
+ * `SANDBOX_ONLY_TOOLS`, and an operator allowlist can never re-enable it.
+ */
+export function isProductionExcluded(name: string): boolean {
+  return (
+    SANDBOX_ONLY_TOOLS.has(name) ||
+    name === "tax_remittance" ||
+    name.toLowerCase().startsWith("iot")
+  );
+}
+
 /** Tools that submit, reverse, schedule, or administer money movement. */
 export const MONEY_TOOLS: ReadonlySet<string> = new Set([
   "stk_push",
@@ -87,7 +101,7 @@ export function applyToolPolicy(
   return tools.filter((tool) => {
     // Sandbox-only helpers are not registered against production, regardless
     // of any allowlist.
-    if (production && SANDBOX_ONLY_TOOLS.has(tool.name)) return false;
+    if (production && isProductionExcluded(tool.name)) return false;
     if (policy?.allowedTools && !policy.allowedTools.includes(tool.name)) return false;
     if (policy?.readOnly && !READ_ONLY_TOOLS.has(tool.name)) return false;
     return true;

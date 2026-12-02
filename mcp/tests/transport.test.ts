@@ -398,7 +398,7 @@ describe("createHttpTransport", () => {
       expect(logged).toBeTruthy();
       expect(logged.method).toBe("GET");
       expect(logged.statusCode).toBe(200);
-      expect(logged.durationMs).toEqual(expect.any(Number));
+      expect(logged.durationMs).toBeGreaterThan(0);
     } finally {
       errorSpy.mockRestore();
       server.close();
