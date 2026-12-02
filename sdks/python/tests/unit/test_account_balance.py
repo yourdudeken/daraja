@@ -1,5 +1,8 @@
 from decimal import Decimal
 
+import pytest
+
+from daraja.exceptions import ValidationError
 from daraja.services import AccountBalanceService
 from tests.fixtures.callback_payloads import ACCOUNT_BALANCE_RESULT
 
@@ -21,6 +24,7 @@ class TestAccountBalanceParseBalanceString:
         assert result.workingAccount.availableBalance == Decimal("700000.00")
         assert result.workingAccount.unclearedFunds == Decimal("700000.00")
         assert result.workingAccount.reservedFunds == Decimal("0.00")
+        assert result.workingAccount.unmappedValue == Decimal("0.00")
 
         assert result.floatAccount is not None
         assert result.utilityAccount.currency == "KES"
@@ -43,10 +47,38 @@ class TestAccountBalanceParseBalanceString:
         assert result.workingAccount.unclearedFunds == Decimal("1000000.05")
         assert str(result.workingAccount.availableBalance) == "100.10"
 
-    def test_returns_empty_result_for_malformed_string(self):
-        result = AccountBalanceService.parse_balance_string("not-a-balance")
-        assert result.workingAccount is None
-        assert result.floatAccount is None
+    def test_exposes_sixth_part_as_unmapped_value(self):
+        balance_str = "Working Account|KES|100.10|20.20|0.00|7.77"
+
+        result = AccountBalanceService.parse_balance_string(balance_str)
+
+        assert result.workingAccount is not None
+        assert result.workingAccount.unmappedValue == Decimal("7.77")
+        assert result.workingAccount.unmappedValue != result.workingAccount.reservedFunds
+
+    def test_rejects_record_with_too_few_parts(self):
+        # Five fields: the sixth (unmapped) is missing, so the record is
+        # incomplete rather than safe to parse.
+        with pytest.raises(ValidationError, match="expected 6"):
+            AccountBalanceService.parse_balance_string(
+                "Working Account|KES|100.10|20.20|0.00"
+            )
+
+    def test_rejects_record_with_too_many_parts(self):
+        with pytest.raises(ValidationError, match="expected 6"):
+            AccountBalanceService.parse_balance_string(
+                "Working Account|KES|100.10|20.20|0.00|7.77|extra"
+            )
+
+    def test_rejects_non_decimal_balance(self):
+        with pytest.raises(ValidationError, match="non-decimal"):
+            AccountBalanceService.parse_balance_string(
+                "Working Account|KES|not-a-number|20.20|0.00|7.77"
+            )
+
+    def test_rejects_malformed_string(self):
+        with pytest.raises(ValidationError):
+            AccountBalanceService.parse_balance_string("not-a-balance")
 
 
 class TestAccountBalanceParseCallback:

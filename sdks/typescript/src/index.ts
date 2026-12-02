@@ -74,7 +74,7 @@ export class Mpesa {
     this.lipaNaBonga = new LipaNaBongaService(this.client);
     this.pullTransactions = new PullTransactionsService(this.client);
     this.swap = new SwapService(this.client);
-    this.billManager = new BillManagerService(this.client);
+    this.billManager = new BillManagerService(this.client, config.billManagerAppKey);
     this.b2bExpress = new B2BExpressService(this.client);
     this.ratiba = new RatibaService(this.client);
     this.taxRemittance = new TaxRemittanceService(this.client);

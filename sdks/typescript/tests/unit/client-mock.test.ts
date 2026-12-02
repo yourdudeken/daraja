@@ -261,6 +261,28 @@ describe("MpesaApiClient with mocks", () => {
     expect(callArgs.headers?.Authorization).toContain("Bearer test-token");
   });
 
+  it("forwards per-operation headers such as Bill Manager appKey to the wire", async () => {
+    const client = createTestClient();
+
+    mockAxiosInstance.get.mockResolvedValueOnce({
+      data: { access_token: "test-token", expires_in: 3600 },
+    });
+    mockAxiosInstance.request.mockResolvedValueOnce({
+      data: { resmsg: "ok", rescode: "0" },
+    });
+
+    await client.post(
+      "/v1/billmanager-invoice/optin",
+      { shortcode: "600986" },
+      undefined,
+      { appKey: "test-bill-manager-app-key" },
+    );
+
+    const callArgs = mockAxiosInstance.request.mock.calls[0][0];
+    expect(callArgs.headers?.appKey).toBe("test-bill-manager-app-key");
+    expect(callArgs.headers?.Authorization).toContain("Bearer test-token");
+  });
+
   it("should generate and send X-Request-ID header", async () => {
     const client = createTestClient();
 

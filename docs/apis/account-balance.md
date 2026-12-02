@@ -77,3 +77,5 @@ const response = await mpesa.accountBalance.query({
 - The callback's `ResultParameters` contains an `AccountBalance` field with a pipe-delimited string describing working, utility, charges paid, settlement, and float accounts.
 - Parsed balances are exact: `Decimal` in Python and `string` in TypeScript — never `float`/`number` (see [Money & Decimal Precision](../money.md)).
 - `IdentifierType` defaults to `4` (organization short code).
+- Each account record has **exactly six** pipe-separated fields: name, currency, available, uncleared, reserved, and a sixth value with no official label. **Migration note:** earlier SDK versions silently dropped the sixth field. It is now exposed as `unmappedValue` on `AccountInfo` (Python `Decimal`, TypeScript `string`). A record with fewer or more than six fields, or a non-decimal amount, is rejected with a validation error instead of being parsed partially.
+- `unmappedValue` is opaque metadata. No financial calculation, balance total, or business decision reads it; use `availableBalance`, `unclearedFunds`, and `reservedFunds` for money logic.

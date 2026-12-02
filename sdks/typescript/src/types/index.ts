@@ -42,6 +42,12 @@ export interface MpesaConfig {
   initiatorName?: string;
   passkey?: string;
   securityCredential?: string;
+  /**
+   * Bill Manager authentication key. Bill Manager authenticates with an
+   * `appKey` header on every request (not the OAuth bearer flow). Required only
+   * when using `billManager`; a missing key fails before any network attempt.
+   */
+  billManagerAppKey?: string;
   /** Enable the internal callback-authenticity gate. Defaults to `true`. */
   verifyWebhookSignature?: boolean;
   webhookSecret?: string;

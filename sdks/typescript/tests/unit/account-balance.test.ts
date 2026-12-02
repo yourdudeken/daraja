@@ -80,4 +80,65 @@ describe("AccountBalanceService", () => {
       );
     });
   });
+
+  describe("parseBalanceString", () => {
+    it("exposes the sixth field as unmappedValue", () => {
+      const result = AccountBalanceService.parseBalanceString(
+        "Working Account|KES|100.10|20.20|0.00|7.77",
+      );
+
+      expect(result.workingAccount).toMatchObject({
+        accountName: "Working Account",
+        currency: "KES",
+        availableBalance: "100.10",
+        unclearedFunds: "20.20",
+        reservedFunds: "0.00",
+        unmappedValue: "7.77",
+      });
+    });
+
+    it("parses a full documented multi-account string", () => {
+      const result = AccountBalanceService.parseBalanceString(
+        "Working Account|KES|700000.00|700000.00|0.00|0.00" +
+          "&Float Account|KES|0.00|0.00|0.00|0.00" +
+          "&Utility Account|KES|228037.00|228037.00|0.00|0.00" +
+          "&Charges Paid Account|KES|-1540.00|-1540.00|0.00|0.00" +
+          "&Organization Settlement Account|KES|0.00|0.00|0.00|0.00",
+      );
+
+      expect(result.workingAccount?.availableBalance).toBe("700000.00");
+      expect(result.floatAccount).toBeDefined();
+      expect(result.utilityAccount?.currency).toBe("KES");
+      expect(result.chargesPaidAccount?.availableBalance).toBe("-1540.00");
+      expect(result.organizationSettlementAccount).toBeDefined();
+    });
+
+    it("rejects a record with too few fields", () => {
+      expect(() =>
+        AccountBalanceService.parseBalanceString("Working Account|KES|100.10|20.20|0.00"),
+      ).toThrow(/expected 6/);
+    });
+
+    it("rejects a record with too many fields", () => {
+      expect(() =>
+        AccountBalanceService.parseBalanceString(
+          "Working Account|KES|100.10|20.20|0.00|7.77|extra",
+        ),
+      ).toThrow(/expected 6/);
+    });
+
+    it("rejects a non-decimal amount", () => {
+      expect(() =>
+        AccountBalanceService.parseBalanceString(
+          "Working Account|KES|not-a-number|20.20|0.00|7.77",
+        ),
+      ).toThrow(/non-decimal/);
+    });
+
+    it("rejects a malformed string", () => {
+      expect(() => AccountBalanceService.parseBalanceString("not-a-balance")).toThrow(
+        ValidationError,
+      );
+    });
+  });
 });

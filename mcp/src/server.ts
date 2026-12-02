@@ -11,7 +11,7 @@ import { logToolCall, redact, scrubSecrets } from "./audit.js";
 import {
   applyToolPolicy,
   getAllTools,
-  MONEY_TOOLS,
+  PRIVILEGED_TOOLS,
   type Tool,
 } from "./tools/index.js";
 import { VERSION } from "./version.js";
@@ -68,7 +68,7 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: tools.map((t) => {
-      const needsConfirmation = requireConfirmation && MONEY_TOOLS.has(t.name);
+      const needsConfirmation = requireConfirmation && PRIVILEGED_TOOLS.has(t.name);
       const confirmationProperty = {
         confirmationToken: {
           type: "string",
@@ -130,7 +130,7 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
     }
 
     const callArgs = args ?? {};
-    const gatedMoneyCall = environment !== "sandbox" && MONEY_TOOLS.has(name);
+    const gatedMoneyCall = environment !== "sandbox" && PRIVILEGED_TOOLS.has(name);
     try {
       if (gatedMoneyCall && dryRun) {
         // Run the tool's typed validation against a non-moving client, then
@@ -167,7 +167,7 @@ export function createServer(client: Mpesa, options: CreateServerOptions = {}): 
           !constantTimeEqual(supplied, confirmationToken)
         ) {
           throw new Error(
-            "confirmationToken is required for money-moving tools in production",
+            "confirmationToken is required for privileged tools in production",
           );
         }
       }

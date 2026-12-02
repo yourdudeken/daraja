@@ -8,7 +8,7 @@ import axios, {
 import { getBaseUrl, getEndpoints, READ_STYLE_ENDPOINTS, SANDBOX_ENDPOINTS } from "../environment.js";
 import { generateSecurityCredential, getCertificate } from "../utils/index.js";
 import type { MpesaConfig, ResolvedConfig, Logger, LoggingHook, AccessTokenResponse, TokenCache, Tracer, ConnectionPoolConfig, RetryAllowlistConfig } from "../types/index.js";
-import { maskSensitiveData, noopLogger, generateRequestId, createTracer, withSpan, delay } from "../utils/index.js";
+import { maskSensitiveData, noopLogger, generateRequestId, createTracer, withSpan, delay, serializeRequestData } from "../utils/index.js";
 import {
   DEFAULT_RETRY_CONFIG,
   isReplayableMethod,
@@ -471,6 +471,14 @@ export class MpesaApiClient {
   async request<T>(config: AxiosRequestConfig, operationName?: string): Promise<T> {
     const spanName = `mpesa.http.${(config.method ?? "get").toLowerCase()}`;
 
+    // One serialization boundary: strip `undefined`/`null` optional fields and
+    // recurse into arrays/objects while preserving explicit `0`, `false`, and
+    // empty strings (FR-13, AC-17). Applied before the idempotency key so the
+    // key is derived from the exact payload that goes on the wire.
+    if (config.data !== undefined) {
+      config = { ...config, data: serializeRequestData(config.data) };
+    }
+
     // The key is derived from the payload while ignoring the fields the SDK fills
     // in per call (Timestamp, Password, requestID) — otherwise no two calls would
     // ever share a key — and is namespaced by credential so a shared store cannot
@@ -594,8 +602,13 @@ export class MpesaApiClient {
     return request;
   }
 
-  async post<T>(url: string, data?: unknown, operationName?: string): Promise<T> {
-    return this.request<T>({ method: "POST", url, data }, operationName);
+  async post<T>(
+    url: string,
+    data?: unknown,
+    operationName?: string,
+    headers?: AxiosRequestConfig["headers"],
+  ): Promise<T> {
+    return this.request<T>({ method: "POST", url, data, headers }, operationName);
   }
 
   async get<T>(url: string, params?: Record<string, unknown>, operationName?: string): Promise<T> {

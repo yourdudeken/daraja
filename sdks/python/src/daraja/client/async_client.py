@@ -81,8 +81,15 @@ from daraja.models import (
     TransactionStatusRequest,
     TransactionStatusResponse,
     _get_logger,
+    to_wire_dict,
+    validate_request,
 )
-from daraja.services import _validate_phone, _validate_shortcode
+from daraja.services import (
+    _validate_phone,
+    _validate_shortcode,
+    bill_manager_headers,
+    validate_b2c_request,
+)
 from daraja.utils import (
     calculate_backoff,
     create_tracer,
@@ -385,6 +392,7 @@ class AsyncMpesa:
         url: str,
         json_data: dict[str, Any] | list[Any] | None = None,
         operation_name: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         request_id = _generate_request_id()
 
@@ -397,7 +405,9 @@ class AsyncMpesa:
             # on the next call.
             or operation_name in READ_STYLE_OPERATIONS
         ):
-            return await self._send(method, url, json_data, operation_name, request_id, None)
+            return await self._send(
+                method, url, json_data, operation_name, request_id, None, extra_headers
+            )
 
         # The key ignores the fields generated for every call (Timestamp,
         # Password) — otherwise no two calls would ever share a key — and is
@@ -426,7 +436,13 @@ class AsyncMpesa:
                 )
                 return cached
             return await self._send(
-                method, url, json_data, operation_name, request_id, idempotency_key
+                method,
+                url,
+                json_data,
+                operation_name,
+                request_id,
+                idempotency_key,
+                extra_headers,
             )
 
     def _idempotency_lock(self, key: str) -> asyncio.Lock:
@@ -450,6 +466,7 @@ class AsyncMpesa:
         operation_name: str | None,
         request_id: str,
         idempotency_key: str | None,
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         idempotency_store = self._idempotency_store
         max_retries = _effective_max_retries(
@@ -465,6 +482,10 @@ class AsyncMpesa:
                 "Authorization": f"Bearer {token}",
                 "X-Request-ID": request_id,
             }
+            # Per-operation headers (e.g. Bill Manager `appKey`) are merged after
+            # the transport headers so they cannot override auth/correlation.
+            if extra_headers:
+                headers.update(extra_headers)
             # `idempotency_key` is only a local de-duplication key. No header is
             # emitted: the provider contract has no such header.
             response = await self._client.request(
@@ -636,10 +657,13 @@ class AsyncMpesa:
             raise MpesaAPIError("Request failed after retries.", request_id=request_id)
 
     async def _post(
-        self, endpoint_key: str, data: dict[str, Any] | list[Any]
+        self,
+        endpoint_key: str,
+        data: dict[str, Any] | list[Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         url = get_full_url(self._config.environment, ENDPOINTS[endpoint_key])
-        return await self._request("POST", url, data, endpoint_key)
+        return await self._request("POST", url, data, endpoint_key, headers)
 
     async def _get(self, endpoint_key: str, params: dict[str, Any]) -> dict[str, Any]:
         url = get_full_url(self._config.environment, ENDPOINTS[endpoint_key])
@@ -663,7 +687,7 @@ class AsyncMpesa:
         )
         request.Password = password
         request.Timestamp = timestamp
-        result = await self._post("STK_PUSH", request.model_dump())
+        result = await self._post("STK_PUSH", to_wire_dict(request))
         return STKPushResponse(**result)
 
     async def stk_query(self, request: STKQueryRequest | dict[str, Any]) -> STKQueryResponse:
@@ -677,7 +701,7 @@ class AsyncMpesa:
         )
         request.Password = password
         request.Timestamp = timestamp
-        result = await self._post("STK_QUERY", request.model_dump())
+        result = await self._post("STK_QUERY", to_wire_dict(request))
         return STKQueryResponse(**result)
 
     async def c2b_register_url(
@@ -685,13 +709,13 @@ class AsyncMpesa:
     ) -> C2BResponse:
         if isinstance(request, dict):
             request = C2BRegisterURLRequest(**request)
-        result = await self._post("C2B_REGISTER_URL", request.model_dump())
+        result = await self._post("C2B_REGISTER_URL", to_wire_dict(request))
         return C2BResponse(**result)
 
     async def c2b_simulate(self, request: C2BSimulateRequest | dict[str, Any]) -> C2BResponse:
         if isinstance(request, dict):
             request = C2BSimulateRequest(**request)
-        result = await self._post("C2B_SIMULATE", request.model_dump())
+        result = await self._post("C2B_SIMULATE", to_wire_dict(request))
         return C2BResponse(**result)
 
     async def b2c(self, request: B2CRequest | dict[str, Any]) -> B2CResponse:
@@ -704,7 +728,8 @@ class AsyncMpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.InitiatorName and self._config.initiator_name:
                 request.InitiatorName = self._config.initiator_name
-        result = await self._post("B2C", request.model_dump(exclude_none=True))
+        validate_b2c_request(request)
+        result = await self._post("B2C", to_wire_dict(request))
         return B2CResponse(**result)
 
     async def reversal(self, request: ReversalRequest | dict[str, Any]) -> ReversalResponse:
@@ -717,7 +742,7 @@ class AsyncMpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = await self._post("REVERSAL", request.model_dump())
+        result = await self._post("REVERSAL", to_wire_dict(request))
         return ReversalResponse(**result)
 
     async def transaction_status(
@@ -732,12 +757,12 @@ class AsyncMpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-            data = request.model_dump()
+            data = to_wire_dict(request)
         # Rebuild from serialized data: mutated models, model_copy and
         # model_construct can bypass construction-time validation.
         request = TransactionStatusRequest(**data)
         result = await self._post(
-            "TRANSACTION_STATUS", request.model_dump(exclude_none=True)
+            "TRANSACTION_STATUS", to_wire_dict(request)
         )
         return TransactionStatusResponse(**result)
 
@@ -753,13 +778,13 @@ class AsyncMpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = await self._post("ACCOUNT_BALANCE", request.model_dump())
+        result = await self._post("ACCOUNT_BALANCE", to_wire_dict(request))
         return AccountBalanceResponse(**result)
 
     async def dynamic_qr(self, request: DynamicQRRequest | dict[str, Any]) -> DynamicQRResponse:
         if isinstance(request, dict):
             request = DynamicQRRequest(**request)
-        result = await self._post("DYNAMIC_QR", request.model_dump())
+        result = await self._post("DYNAMIC_QR", to_wire_dict(request))
         return DynamicQRResponse(**result)
 
     async def business_buy_goods(
@@ -774,7 +799,7 @@ class AsyncMpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = await self._post("B2B", request.model_dump())
+        result = await self._post("B2B", to_wire_dict(request))
         return BusinessGoodsResponse(**result)
 
     async def business_pay_bill(
@@ -789,7 +814,7 @@ class AsyncMpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = await self._post("B2B", request.model_dump())
+        result = await self._post("B2B", to_wire_dict(request))
         return BusinessGoodsResponse(**result)
 
     async def query_org_info(
@@ -797,25 +822,25 @@ class AsyncMpesa:
     ) -> QueryOrgInfoResponse:
         if isinstance(request, dict):
             request = QueryOrgInfoRequest(**request)
-        result = await self._post("QUERY_ORG_INFO", request.model_dump())
+        result = await self._post("QUERY_ORG_INFO", to_wire_dict(request))
         return QueryOrgInfoResponse(**result)
 
     async def imsi_query(self, request: IMSIRequest | dict[str, Any]) -> IMSIResponse:
         if isinstance(request, dict):
             request = IMSIRequest(**request)
-        result = await self._post("IMSI", request.model_dump())
+        result = await self._post("IMSI", to_wire_dict(request))
         return IMSIResponse(**result)
 
     async def iot_manage(self, request: IoTSIMRequest | dict[str, Any]) -> IoTSIMResponse:
         if isinstance(request, dict):
             request = IoTSIMRequest(**request)
-        result = await self._post("IOT_MANAGE", request.model_dump())
+        result = await self._post("IOT_MANAGE", to_wire_dict(request))
         return IoTSIMResponse(**result)
 
     async def b2pochi(self, request: B2PochiRequest | dict[str, Any]) -> B2PochiResponse:
         if isinstance(request, dict):
             request = B2PochiRequest(**request)
-        result = await self._post("B2POCHI", request.model_dump(exclude_none=True))
+        result = await self._post("B2POCHI", to_wire_dict(request))
         return B2PochiResponse(**result)
 
     async def lipa_na_bonga_calculate(
@@ -823,7 +848,7 @@ class AsyncMpesa:
     ) -> LipaNaBongaCalculateResponse:
         if isinstance(request, dict):
             request = LipaNaBongaCalculateRequest(**request)
-        result = await self._post("LIPA_NA_BONGA_CALCULATE", request.model_dump())
+        result = await self._post("LIPA_NA_BONGA_CALCULATE", to_wire_dict(request))
         return LipaNaBongaCalculateResponse(**result)
 
     async def lipa_na_bonga_redeem(
@@ -831,7 +856,7 @@ class AsyncMpesa:
     ) -> LipaNaBongaRedeemResponse:
         if isinstance(request, dict):
             request = LipaNaBongaRedeemRequest(**request)
-        result = await self._post("LIPA_NA_BONGA_REDEEM", request.model_dump())
+        result = await self._post("LIPA_NA_BONGA_REDEEM", to_wire_dict(request))
         return LipaNaBongaRedeemResponse(**result)
 
     async def pull_transactions_register(
@@ -839,7 +864,7 @@ class AsyncMpesa:
     ) -> PullTransactionsRegisterResponse:
         if isinstance(request, dict):
             request = PullTransactionsRegisterRequest(**request)
-        result = await self._post("PULL_TRANSACTIONS_REGISTER", request.model_dump())
+        result = await self._post("PULL_TRANSACTIONS_REGISTER", to_wire_dict(request))
         return PullTransactionsRegisterResponse(**result)
 
     async def pull_transactions_query(
@@ -847,29 +872,30 @@ class AsyncMpesa:
     ) -> PullTransactionsQueryResponse:
         if isinstance(request, dict):
             request = PullTransactionsQueryRequest(**request)
-        result = await self._post("PULL_TRANSACTIONS_QUERY", request.model_dump())
+        result = await self._post("PULL_TRANSACTIONS_QUERY", to_wire_dict(request))
         return PullTransactionsQueryResponse(**result)
 
     async def swap(self, request: SwapRequest | dict[str, Any]) -> SwapResponse:
         if isinstance(request, dict):
             request = SwapRequest(**request)
-        result = await self._post("SWAP", request.model_dump())
+        result = await self._post("SWAP", to_wire_dict(request))
         return SwapResponse(**result)
 
     async def bill_manager(self, request: dict[str, Any]) -> BillManagerResponse:
-        result = await self._post("BILL_MANAGER", request)
+        headers = bill_manager_headers(self._config.bill_manager_app_key)
+        result = await self._post("BILL_MANAGER", request, headers=headers)
         return BillManagerResponse(**result)
 
     async def b2b_express(self, request: B2BExpressRequest | dict[str, Any]) -> B2BExpressResponse:
         if isinstance(request, dict):
             request = B2BExpressRequest(**request)
-        result = await self._post("B2B_EXPRESS", request.model_dump())
+        result = await self._post("B2B_EXPRESS", to_wire_dict(request))
         return B2BExpressResponse(**result)
 
     async def ratiba(self, request: RatibaRequest | dict[str, Any]) -> RatibaResponse:
         if isinstance(request, dict):
             request = RatibaRequest(**request)
-        result = await self._post("RATIBA", request.model_dump())
+        result = await self._post("RATIBA", to_wire_dict(request))
         return RatibaResponse(**result)
 
     async def tax_remittance(
@@ -877,7 +903,7 @@ class AsyncMpesa:
     ) -> TaxRemittanceResponse:
         if isinstance(request, dict):
             request = TaxRemittanceRequest(**request)
-        result = await self._post("TAX_REMITTANCE", request.model_dump())
+        result = await self._post("TAX_REMITTANCE", to_wire_dict(request))
         return TaxRemittanceResponse(**result)
 
     async def b2c_account_top_up(
@@ -892,7 +918,7 @@ class AsyncMpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = await self._post("B2C_ACCOUNT_TOP_UP", request.model_dump())
+        result = await self._post("B2C_ACCOUNT_TOP_UP", to_wire_dict(request))
         return B2CAccountTopUpResponse(**result)
 
     async def mobile_center_fetch_offers(
@@ -908,7 +934,7 @@ class AsyncMpesa:
     ) -> MobileCenterPurchaseResponse:
         if isinstance(request, dict):
             request = MobileCenterPurchaseRequest(**request)
-        result = await self._post("MOBILE_CENTER_PURCHASE", request.model_dump())
+        result = await self._post("MOBILE_CENTER_PURCHASE", to_wire_dict(request))
         return MobileCenterPurchaseResponse(**result)
 
     async def mobile_center_status(
@@ -927,7 +953,7 @@ class AsyncMpesa:
     ) -> AgeOnNetworkResponse:
         if isinstance(request, dict):
             request = AgeOnNetworkRequest(**request)
-        result = await self._post("AGE_ON_NETWORK", request.model_dump())
+        result = await self._post("AGE_ON_NETWORK", to_wire_dict(request))
         return AgeOnNetworkResponse(**result)
 
     async def mobile_number_validation(
@@ -935,7 +961,7 @@ class AsyncMpesa:
     ) -> MobileNumberValidationResponse:
         if isinstance(request, dict):
             request = MobileNumberValidationRequest(**request)
-        result = await self._post("MOBILE_NUMBER_VALIDATION", request.model_dump())
+        result = await self._post("MOBILE_NUMBER_VALIDATION", to_wire_dict(request))
         return MobileNumberValidationResponse(**result)
 
     async def b2c_hakikisha(
@@ -949,7 +975,7 @@ class AsyncMpesa:
             request.header.timestamp = str(int(time.time()))
         _validate_phone(request.body.msisdn, "msisdn")
         _validate_shortcode(request.body.shortcode, "shortcode")
-        result = await self._post("B2C_HAKIKISHA", request.model_dump())
+        result = await self._post("B2C_HAKIKISHA", to_wire_dict(request))
         return B2CHakikishaResponse(**result)
 
     async def rotate_credentials(self, consumer_key: str, consumer_secret: str) -> None:

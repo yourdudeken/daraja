@@ -184,6 +184,22 @@ export function isPhoneNumberValid(phone: number | string): boolean {
   return /^2547\d{8}$/.test(str);
 }
 
+export function serializeRequestData(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => serializeRequestData(item));
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      // Omit absent optional fields: never emit an explicit JSON null for them.
+      if (item === undefined || item === null) continue;
+      out[key] = serializeRequestData(item);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function formatPhoneNumber(
   phone: number | string,
 ): string {

@@ -69,11 +69,14 @@ export const SANDBOX_ONLY_TOOLS: ReadonlySet<string> = new Set([
  * `SANDBOX_ONLY_TOOLS`, and an operator allowlist can never re-enable it.
  */
 export function isProductionExcluded(name: string): boolean {
-  return (
-    SANDBOX_ONLY_TOOLS.has(name) ||
-    name === "tax_remittance" ||
-    name.toLowerCase().startsWith("iot")
-  );
+  if (SANDBOX_ONLY_TOOLS.has(name)) return true;
+  // Normalize before matching so case and separator variants
+  // (`TAX_REMITTANCE`, `taxRemittance`, `custom_tax_remittance`) cannot slip
+  // past the structural exclusion. IoT is token-boundary matched so an
+  // unrelated name containing "iot" as a substring is not misclassified.
+  const normalized = name.toLowerCase();
+  if (normalized.replace(/[-_]/g, "").includes("taxremittance")) return true;
+  return /(^|[^a-z0-9])iot([^a-z0-9]|$)/.test(normalized);
 }
 
 /** Tools that submit, reverse, schedule, or administer money movement. */
@@ -87,6 +90,17 @@ export const MONEY_TOOLS: ReadonlySet<string> = new Set([
   "bill_manager",
   "ratiba",
   "tax_remittance",
+]);
+
+/**
+ * Production mutators that require human confirmation or dry-run. This extends
+ * the money-moving set with callback/admin mutations: rewriting the C2B
+ * validation/confirmation URLs redirects where money notifications are sent, so
+ * an agent must not do it unilaterally in production even though no funds move.
+ */
+export const PRIVILEGED_TOOLS: ReadonlySet<string> = new Set([
+  ...MONEY_TOOLS,
+  "c2b_register_url",
 ]);
 
 export function applyToolPolicy(

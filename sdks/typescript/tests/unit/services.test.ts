@@ -262,60 +262,84 @@ describe("B2PochiService", () => {
 });
 
 describe("BillManagerService", () => {
-  it("optIn posts to BILL_MANAGER_OPTIN endpoint", async () => {
+  const appKey = "test-bill-manager-app-key";
+  const headers = { appKey };
+
+  it("optIn posts to BILL_MANAGER_OPTIN endpoint with the appKey header", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { appKey: "app-key", appSecret: "app-secret" };
     await service.optIn(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_OPTIN", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_OPTIN", request, undefined, headers,
+    );
   });
 
   it("sendSingleInvoice posts to BILL_MANAGER_SINGLE_INVOICE endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { invoiceNumber: "INV-1" };
     await service.sendSingleInvoice(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_SINGLE_INVOICE", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_SINGLE_INVOICE", request, undefined, headers,
+    );
   });
 
   it("sendBulkInvoice posts to BILL_MANAGER_BULK_INVOICE endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { invoices: [] };
     await service.sendBulkInvoice(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_BULK_INVOICE", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_BULK_INVOICE", request, undefined, headers,
+    );
   });
 
   it("reconciliation posts to BILL_MANAGER_RECONCILIATION endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { reconciliationDate: "2024-01-01" };
     await service.reconciliation(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_RECONCILIATION", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_RECONCILIATION", request, undefined, headers,
+    );
   });
 
   it("cancelSingleInvoice posts to BILL_MANAGER_CANCEL_SINGLE endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { invoiceNumber: "INV-1" };
     await service.cancelSingleInvoice(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_CANCEL_SINGLE", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_CANCEL_SINGLE", request, undefined, headers,
+    );
   });
 
   it("cancelBulkInvoices posts to BILL_MANAGER_CANCEL_BULK endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { invoices: [] };
     await service.cancelBulkInvoices(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_CANCEL_BULK", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_CANCEL_BULK", request, undefined, headers,
+    );
   });
 
   it("changeOptIn posts to BILL_MANAGER_CHANGE_OPTIN endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { appKey: "app-key" };
     await service.changeOptIn(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_CHANGE_OPTIN", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_CHANGE_OPTIN", request, undefined, headers,
+    );
+  });
+
+  it("fails before posting when the appKey is missing", async () => {
+    const client = createFakeClient();
+    const service = new BillManagerService(client);
+    await expect(service.optIn({} as never)).rejects.toThrow(/appKey/);
+    expect(client.post).not.toHaveBeenCalled();
   });
 });
 

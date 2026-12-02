@@ -248,12 +248,20 @@ describe("createServer", () => {
       handler: async () => ({}),
     });
 
-    const tools = [syntheticTool("stk_push"), syntheticTool("iot_future"), syntheticTool("IOT_LEGACY")];
+    const tools = [
+      syntheticTool("stk_push"),
+      syntheticTool("iot_future"),
+      syntheticTool("IOT_LEGACY"),
+      syntheticTool("daraja_iot_sim"),
+      syntheticTool("TAX_REMITTANCE"),
+      syntheticTool("taxRemittance"),
+      syntheticTool("custom_tax_remittance"),
+      syntheticTool("patriot"),
+    ];
     const filtered = applyToolPolicy(tools, undefined, "production");
+    const names = filtered.map((t) => t.name);
 
-    expect(filtered.map((t) => t.name)).toEqual(["stk_push"]);
-    expect(filtered.map((t) => t.name)).not.toContain("iot_future");
-    expect(filtered.map((t) => t.name)).not.toContain("IOT_LEGACY");
+    expect(names).toEqual(["stk_push", "patriot"]);
   });
 
   it("surfaces input-validation failures as tool errors", async () => {
@@ -387,6 +395,60 @@ describe("createServer", () => {
     expect(approved.isError).toBeFalsy();
     expect(initiate).toHaveBeenCalledTimes(1);
     expect(initiate.mock.calls[0][0]).not.toHaveProperty("confirmationToken");
+  });
+
+  it("requires confirmation for production callback-registration tools", async () => {
+    const registerURL = vi.fn().mockResolvedValue({ ResponseDescription: "Success" });
+    const { client } = await connectClient({ c2b: { registerURL } } as never, {
+      environment: "production",
+      policy: { readOnly: false, confirmationToken: "operator-issued-token" },
+    });
+
+    const listed = await client.listTools();
+    const tool = listed.tools.find((t) => t.name === "c2b_register_url");
+    expect(tool?.inputSchema.required).toContain("confirmationToken");
+
+    const args = {
+      shortCode: "600984",
+      validationURL: "https://example.com/validation",
+      confirmationURL: "https://example.com/confirmation",
+    };
+
+    const missing = await client.callTool({ name: "c2b_register_url", arguments: args });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0].text).toContain("confirmationToken is required");
+    expect(registerURL).not.toHaveBeenCalled();
+
+    const approved = await client.callTool({
+      name: "c2b_register_url",
+      arguments: { ...args, confirmationToken: "operator-issued-token" },
+    });
+    expect(approved.isError).toBeFalsy();
+    expect(registerURL).toHaveBeenCalledTimes(1);
+    expect(registerURL.mock.calls[0][0]).not.toHaveProperty("confirmationToken");
+  });
+
+  it("does not invoke the SDK for production callback registration in dry-run", async () => {
+    const registerURL = vi.fn().mockResolvedValue({});
+    const { client } = await connectClient({ c2b: { registerURL } } as never, {
+      environment: "production",
+      policy: { readOnly: false, dryRun: true },
+    });
+
+    const result = await client.callTool({
+      name: "c2b_register_url",
+      arguments: {
+        shortCode: "600984",
+        validationURL: "https://example.com/validation",
+        confirmationURL: "https://example.com/confirmation",
+      },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse(result.content[0].text)).toMatchObject({
+      dryRun: true,
+      tool: "c2b_register_url",
+    });
+    expect(registerURL).not.toHaveBeenCalled();
   });
 
   it("validates production money calls in dry-run without invoking the SDK", async () => {

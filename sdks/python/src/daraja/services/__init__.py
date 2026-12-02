@@ -95,6 +95,8 @@ from daraja.models import (
     TransactionStatusRequest,
     TransactionStatusResponse,
     _parse_decimal,
+    to_wire_dict,
+    validate_request,
 )
 from daraja.utils import (
     is_phone_number_valid,
@@ -103,8 +105,22 @@ from daraja.utils import (
     validate_shortcode,
 )
 
-PostFn = Callable[[str, dict[str, Any] | list[Any]], dict[str, Any]]
+PostFn = Callable[..., dict[str, Any]]
 GetFn = Callable[[str, dict[str, Any]], dict[str, Any]]
+
+
+def bill_manager_headers(app_key: str | None) -> dict[str, str]:
+    """Return the mandatory Bill Manager authentication header.
+
+    Bill Manager authenticates with an ``appKey`` header on every request, not
+    the OAuth bearer token. Fail before any network attempt when the key is not
+    configured rather than sending an unauthenticated request (FR-05, AC-09).
+    """
+    if not app_key or not app_key.strip():
+        raise ValidationError(
+            "Bill Manager appKey is required; set bill_manager_app_key in the configuration"
+        )
+    return {"appKey": app_key}
 
 
 def _validate_phone(phone: int | str, field_name: str = "PhoneNumber") -> None:
@@ -132,6 +148,21 @@ def _require_string(value: str, field_name: str) -> str:
     return value
 
 
+def validate_b2c_request(request: B2CRequest) -> None:
+    """Shared B2C boundary validation for direct, service, and async callers.
+
+    Kept as one function so ``client.b2c()``, ``AsyncMpesa.b2c()``, and
+    ``B2CService.send()`` raise the same typed error for the same missing or
+    malformed field before any HTTP attempt (FR-16, AC-21).
+    """
+    request.OriginatorConversationID = _require_string(
+        request.OriginatorConversationID, "OriginatorConversationID"
+    )
+    request.QueueTimeOutURL = _require_string(request.QueueTimeOutURL, "QueueTimeOutURL")
+    _validate_amount(request.Amount)
+    _validate_phone(request.PartyB, "PartyB")
+
+
 class STKPushService:
     def __init__(self, post: PostFn, config: MpesaConfig) -> None:
         self._post = post
@@ -151,7 +182,7 @@ class STKPushService:
         )
         request.Password = password
         request.Timestamp = timestamp
-        result = self._post("STK_PUSH", request.model_dump())
+        result = self._post("STK_PUSH", to_wire_dict(request))
         return STKPushResponse(**result)
 
     def query(self, request: STKQueryRequest | dict[str, Any]) -> STKQueryResponse:
@@ -165,7 +196,7 @@ class STKPushService:
         )
         request.Password = password
         request.Timestamp = timestamp
-        result = self._post("STK_QUERY", request.model_dump())
+        result = self._post("STK_QUERY", to_wire_dict(request))
         return STKQueryResponse(**result)
 
 
@@ -176,7 +207,7 @@ class C2BService:
     def register_url(self, request: C2BRegisterURLRequest | dict[str, Any]) -> C2BResponse:
         if isinstance(request, dict):
             request = C2BRegisterURLRequest(**request)
-        result = self._post("C2B_REGISTER_URL", request.model_dump())
+        result = self._post("C2B_REGISTER_URL", to_wire_dict(request))
         return C2BResponse(**result)
 
     def simulate(self, request: C2BSimulateRequest | dict[str, Any]) -> C2BResponse:
@@ -185,7 +216,7 @@ class C2BService:
         _validate_shortcode(request.ShortCode)
         _validate_amount(request.Amount)
         _validate_phone(request.Msisdn)
-        result = self._post("C2B_SIMULATE", request.model_dump())
+        result = self._post("C2B_SIMULATE", to_wire_dict(request))
         return C2BResponse(**result)
 
 
@@ -206,15 +237,8 @@ class B2CService:
                     request.SecurityCredential = self._config.security_credential
                 if not request.InitiatorName and self._config.initiator_name:
                     request.InitiatorName = self._config.initiator_name
-        request.OriginatorConversationID = _require_string(
-            request.OriginatorConversationID, "OriginatorConversationID"
-        )
-        request.QueueTimeOutURL = _require_string(
-            request.QueueTimeOutURL, "QueueTimeOutURL"
-        )
-        _validate_amount(request.Amount)
-        _validate_phone(request.PartyB, "PartyB")
-        result = self._post("B2C", request.model_dump())
+        validate_b2c_request(request)
+        result = self._post("B2C", to_wire_dict(request))
         return B2CResponse(**result)
 
 
@@ -235,7 +259,7 @@ class B2BService:
                     request.SecurityCredential = self._config.security_credential
                 if not request.Initiator and self._config.initiator_name:
                     request.Initiator = self._config.initiator_name
-        result = self._post("B2C_ACCOUNT_TOP_UP", request.model_dump())
+        result = self._post("B2C_ACCOUNT_TOP_UP", to_wire_dict(request))
         return B2CAccountTopUpResponse(**result)
 
 
@@ -257,7 +281,7 @@ class ReversalService:
                 if not request.Initiator and self._config.initiator_name:
                     request.Initiator = self._config.initiator_name
         _validate_amount(request.Amount)
-        result = self._post("REVERSAL", request.model_dump())
+        result = self._post("REVERSAL", to_wire_dict(request))
         return ReversalResponse(**result)
 
 
@@ -282,11 +306,11 @@ class TransactionStatusService:
                     request.SecurityCredential = self._config.security_credential
                 if not request.Initiator and self._config.initiator_name:
                     request.Initiator = self._config.initiator_name
-            data = request.model_dump()
+            data = to_wire_dict(request)
         # Rebuild from serialized data so post-construction mutation and
         # model_copy/model_construct cannot bypass exactly-one validation.
         request = TransactionStatusRequest(**data)
-        result = self._post("TRANSACTION_STATUS", request.model_dump(exclude_none=True))
+        result = self._post("TRANSACTION_STATUS", to_wire_dict(request))
         return TransactionStatusResponse(**result)
 
 
@@ -307,33 +331,47 @@ class AccountBalanceService:
                     request.SecurityCredential = self._config.security_credential
                 if not request.Initiator and self._config.initiator_name:
                     request.Initiator = self._config.initiator_name
-        result = self._post("ACCOUNT_BALANCE", request.model_dump())
+        result = self._post("ACCOUNT_BALANCE", to_wire_dict(request))
         return AccountBalanceResponse(**result)
 
     @staticmethod
     def parse_balance_string(balance_str: str) -> AccountBalanceResult:
         result = AccountBalanceResult()
-        for account in balance_str.split("&"):
+        for index, account in enumerate(balance_str.split("&")):
             parts = account.split("|")
-            if len(parts) >= 6:
+            # The documented record has exactly six fields:
+            # name|currency|available|uncleared|reserved|unmapped. Anything
+            # shorter would silently drop money fields, so reject it instead of
+            # parsing a partial record (FR-06, AC-10, AC-46).
+            if len(parts) != 6:
+                raise ValidationError(
+                    "Malformed account balance record "
+                    f"{index}: expected 6 pipe-separated fields, got {len(parts)}"
+                )
+            try:
                 info = AccountInfo(
                     accountName=parts[0],
                     currency=parts[1],
                     availableBalance=_parse_decimal(parts[2]),
                     unclearedFunds=_parse_decimal(parts[3]),
                     reservedFunds=_parse_decimal(parts[4]),
+                    unmappedValue=_parse_decimal(parts[5]),
                 )
-                name = info.accountName.lower().replace(" ", "")
-                if "working" in name:
-                    result.workingAccount = info
-                elif "utility" in name:
-                    result.utilityAccount = info
-                elif "charge" in name:
-                    result.chargesPaidAccount = info
-                elif "settlement" in name:
-                    result.organizationSettlementAccount = info
-                elif "float" in name:
-                    result.floatAccount = info
+            except ValueError as exc:
+                raise ValidationError(
+                    f"Malformed account balance record {index}: non-decimal amount"
+                ) from exc
+            name = info.accountName.lower().replace(" ", "")
+            if "working" in name:
+                result.workingAccount = info
+            elif "utility" in name:
+                result.utilityAccount = info
+            elif "charge" in name:
+                result.chargesPaidAccount = info
+            elif "settlement" in name:
+                result.organizationSettlementAccount = info
+            elif "float" in name:
+                result.floatAccount = info
         return result
 
     @staticmethod
@@ -365,7 +403,7 @@ class DynamicQRService:
     def generate(self, request: DynamicQRRequest | dict[str, Any]) -> DynamicQRResponse:
         if isinstance(request, dict):
             request = DynamicQRRequest(**request)
-        result = self._post("DYNAMIC_QR", request.model_dump())
+        result = self._post("DYNAMIC_QR", to_wire_dict(request))
         return DynamicQRResponse(**result)
 
 
@@ -386,7 +424,7 @@ class BusinessGoodsService:
                     request.SecurityCredential = self._config.security_credential
                 if not request.Initiator and self._config.initiator_name:
                     request.Initiator = self._config.initiator_name
-        result = self._post("B2B", request.model_dump())
+        result = self._post("B2B", to_wire_dict(request))
         return BusinessGoodsResponse(**result)
 
     def pay_bill(self, request: BusinessPayBillRequest | dict[str, Any]) -> BusinessGoodsResponse:
@@ -401,7 +439,7 @@ class BusinessGoodsService:
                     request.SecurityCredential = self._config.security_credential
                 if not request.Initiator and self._config.initiator_name:
                     request.Initiator = self._config.initiator_name
-        result = self._post("B2B", request.model_dump())
+        result = self._post("B2B", to_wire_dict(request))
         return BusinessGoodsResponse(**result)
 
 
@@ -412,7 +450,7 @@ class QueryOrgInfoService:
     def query(self, request: QueryOrgInfoRequest | dict[str, Any]) -> QueryOrgInfoResponse:
         if isinstance(request, dict):
             request = QueryOrgInfoRequest(**request)
-        result = self._post("QUERY_ORG_INFO", request.model_dump())
+        result = self._post("QUERY_ORG_INFO", to_wire_dict(request))
         return QueryOrgInfoResponse(**result)
 
 
@@ -423,7 +461,7 @@ class IMSIService:
     def query(self, request: IMSIRequest | dict[str, Any]) -> IMSIResponse:
         if isinstance(request, dict):
             request = IMSIRequest(**request)
-        result = self._post("IMSI", request.model_dump())
+        result = self._post("IMSI", to_wire_dict(request))
         return IMSIResponse(**result)
 
 
@@ -434,13 +472,13 @@ class IoTSIMService:
     def manage(self, request: IoTSIMRequest | dict[str, Any]) -> IoTSIMResponse:
         if isinstance(request, dict):
             request = IoTSIMRequest(**request)
-        result = self._post("IOT_MANAGE", request.model_dump())
+        result = self._post("IOT_MANAGE", to_wire_dict(request))
         return IoTSIMResponse(**result)
 
     def get_all_sims(self, request: IoTAllSIMsRequest | dict[str, Any]) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTAllSIMsRequest(**request)
-        return self._post("IOT_ALLSIMS", request.model_dump())
+        return self._post("IOT_ALLSIMS", to_wire_dict(request))
 
     def query_life_cycle_status(
         self,
@@ -449,7 +487,7 @@ class IoTSIMService:
     ) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTQueryLifeCycleRequest(**request)
-        return self._post("IOT_QUERY_LIFECYCLE", request.model_dump())
+        return self._post("IOT_QUERY_LIFECYCLE", to_wire_dict(request))
 
     def query_customer_info(
         self,
@@ -458,12 +496,12 @@ class IoTSIMService:
     ) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTQueryCustomerInfoRequest(**request)
-        return self._post("IOT_QUERY_CUSTOMER_INFO", request.model_dump())
+        return self._post("IOT_QUERY_CUSTOMER_INFO", to_wire_dict(request))
 
     def activate_sim(self, request: IoTSIMActivationRequest | dict[str, Any]) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTSIMActivationRequest(**request)
-        return self._post("IOT_SIM_ACTIVATION", request.model_dump())
+        return self._post("IOT_SIM_ACTIVATION", to_wire_dict(request))
 
     def get_activation_trends(
         self,
@@ -472,12 +510,12 @@ class IoTSIMService:
     ) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTActivationTrendsRequest(**request)
-        return self._post("IOT_ACTIVATION_TRENDS", request.model_dump())
+        return self._post("IOT_ACTIVATION_TRENDS", to_wire_dict(request))
 
     def rename_asset(self, request: IoTRenameAssetRequest | dict[str, Any]) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTRenameAssetRequest(**request)
-        return self._post("IOT_RENAME_ASSET", request.model_dump())
+        return self._post("IOT_RENAME_ASSET", to_wire_dict(request))
 
     def suspend_unsuspend(
         self,
@@ -486,17 +524,17 @@ class IoTSIMService:
     ) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTSuspendUnsuspendRequest(**request)
-        return self._post("IOT_SUSPEND_UNSUSPEND", request.model_dump())
+        return self._post("IOT_SUSPEND_UNSUSPEND", to_wire_dict(request))
 
     def search_messages(self, request: IoTSearchMessagesRequest | dict[str, Any]) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTSearchMessagesRequest(**request)
-        return self._post("IOT_SEARCH_MESSAGES", request.model_dump())
+        return self._post("IOT_SEARCH_MESSAGES", to_wire_dict(request))
 
     def filter_messages(self, request: IoTFilterMessagesRequest | dict[str, Any]) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTFilterMessagesRequest(**request)
-        return self._post("IOT_FILTER_MESSAGES", request.model_dump())
+        return self._post("IOT_FILTER_MESSAGES", to_wire_dict(request))
 
     def delete_message_thread(
         self,
@@ -505,12 +543,12 @@ class IoTSIMService:
     ) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTDeleteThreadRequest(**request)
-        return self._post("IOT_DELETE_THREAD", request.model_dump())
+        return self._post("IOT_DELETE_THREAD", to_wire_dict(request))
 
     def get_all_messages(self, request: IoTAllMessagesRequest | dict[str, Any]) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTAllMessagesRequest(**request)
-        return self._post("IOT_ALL_MESSAGES", request.model_dump())
+        return self._post("IOT_ALL_MESSAGES", to_wire_dict(request))
 
     def send_single_message(
         self,
@@ -519,12 +557,12 @@ class IoTSIMService:
     ) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTSendSingleMessageRequest(**request)
-        return self._post("IOT_SEND_SINGLE_MESSAGE", request.model_dump())
+        return self._post("IOT_SEND_SINGLE_MESSAGE", to_wire_dict(request))
 
     def delete_message(self, request: IoTDeleteMessageRequest | dict[str, Any]) -> dict[str, Any]:
         if isinstance(request, dict):
             request = IoTDeleteMessageRequest(**request)
-        return self._post("IOT_DELETE_MESSAGE", request.model_dump())
+        return self._post("IOT_DELETE_MESSAGE", to_wire_dict(request))
 
 
 class B2PochiService:
@@ -546,7 +584,7 @@ class B2PochiService:
                     request.InitiatorName = self._config.initiator_name
         _validate_amount(request.Amount)
         _validate_phone(request.PartyB, "PartyB")
-        result = self._post("B2POCHI", request.model_dump())
+        result = self._post("B2POCHI", to_wire_dict(request))
         return B2PochiResponse(**result)
 
 
@@ -559,7 +597,7 @@ class LipaNaBongaService:
     ) -> LipaNaBongaCalculateResponse:
         if isinstance(request, dict):
             request = LipaNaBongaCalculateRequest(**request)
-        result = self._post("LIPA_NA_BONGA_CALCULATE", request.model_dump())
+        result = self._post("LIPA_NA_BONGA_CALCULATE", to_wire_dict(request))
         return LipaNaBongaCalculateResponse(**result)
 
     def redeem(
@@ -569,7 +607,7 @@ class LipaNaBongaService:
     ) -> LipaNaBongaRedeemResponse:
         if isinstance(request, dict):
             request = LipaNaBongaRedeemRequest(**request)
-        result = self._post("LIPA_NA_BONGA_REDEEM", request.model_dump())
+        result = self._post("LIPA_NA_BONGA_REDEEM", to_wire_dict(request))
         return LipaNaBongaRedeemResponse(**result)
 
 
@@ -582,7 +620,7 @@ class PullTransactionsService:
     ) -> PullTransactionsRegisterResponse:
         if isinstance(request, dict):
             request = PullTransactionsRegisterRequest(**request)
-        result = self._post("PULL_TRANSACTIONS_REGISTER", request.model_dump())
+        result = self._post("PULL_TRANSACTIONS_REGISTER", to_wire_dict(request))
         return PullTransactionsRegisterResponse(**result)
 
     def query(
@@ -592,7 +630,7 @@ class PullTransactionsService:
     ) -> PullTransactionsQueryResponse:
         if isinstance(request, dict):
             request = PullTransactionsQueryRequest(**request)
-        result = self._post("PULL_TRANSACTIONS_QUERY", request.model_dump())
+        result = self._post("PULL_TRANSACTIONS_QUERY", to_wire_dict(request))
         return PullTransactionsQueryResponse(**result)
 
 
@@ -603,18 +641,27 @@ class SwapService:
     def query(self, request: SwapRequest | dict[str, Any]) -> SwapResponse:
         if isinstance(request, dict):
             request = SwapRequest(**request)
-        result = self._post("SWAP", request.model_dump())
+        result = self._post("SWAP", to_wire_dict(request))
         return SwapResponse(**result)
 
 
 class BillManagerService:
-    def __init__(self, post: PostFn) -> None:
+    def __init__(self, post: PostFn, app_key: str | None = None) -> None:
         self._post = post
+        self._app_key = app_key
+
+    def _post_bill_manager(
+        self, endpoint_key: str, data: dict[str, Any] | list[Any]
+    ) -> dict[str, Any]:
+        # Header is resolved first so a missing key fails before any network
+        # attempt (FR-05, AC-09).
+        headers = bill_manager_headers(self._app_key)
+        return self._post(endpoint_key, data, headers=headers)
 
     def opt_in(self, request: BillManagerOptInRequest | dict[str, Any]) -> BillManagerOptInResponse:
         if isinstance(request, dict):
             request = BillManagerOptInRequest(**request)
-        result = self._post("BILL_MANAGER_OPTIN", request.model_dump())
+        result = self._post_bill_manager("BILL_MANAGER_OPTIN", to_wire_dict(request))
         return BillManagerOptInResponse(**result)
 
     def send_single_invoice(
@@ -622,7 +669,9 @@ class BillManagerService:
     ) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerSingleInvoiceRequest(**request)
-        result = self._post("BILL_MANAGER_SINGLE_INVOICE", request.model_dump())
+        result = self._post_bill_manager(
+            "BILL_MANAGER_SINGLE_INVOICE", to_wire_dict(request)
+        )
         return BillManagerResponse(**result)
 
     def send_bulk_invoice(
@@ -630,8 +679,8 @@ class BillManagerService:
     ) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerBulkInvoiceRequest(**request)
-        payload = [invoice.model_dump() for invoice in request.invoices]
-        result = self._post("BILL_MANAGER_BULK_INVOICE", payload)
+        payload = [to_wire_dict(invoice) for invoice in request.invoices]
+        result = self._post_bill_manager("BILL_MANAGER_BULK_INVOICE", payload)
         return BillManagerResponse(**result)
 
     def reconciliation(
@@ -639,7 +688,9 @@ class BillManagerService:
     ) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerReconciliationRequest(**request)
-        result = self._post("BILL_MANAGER_RECONCILIATION", request.model_dump())
+        result = self._post_bill_manager(
+            "BILL_MANAGER_RECONCILIATION", to_wire_dict(request)
+        )
         return BillManagerResponse(**result)
 
     def cancel_single_invoice(
@@ -647,7 +698,9 @@ class BillManagerService:
     ) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerCancelSingleRequest(**request)
-        result = self._post("BILL_MANAGER_CANCEL_SINGLE", request.model_dump())
+        result = self._post_bill_manager(
+            "BILL_MANAGER_CANCEL_SINGLE", to_wire_dict(request)
+        )
         return BillManagerResponse(**result)
 
     def cancel_bulk_invoices(
@@ -655,7 +708,9 @@ class BillManagerService:
     ) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerCancelBulkRequest(**request)
-        result = self._post("BILL_MANAGER_CANCEL_BULK", request.externalReferences)
+        result = self._post_bill_manager(
+            "BILL_MANAGER_CANCEL_BULK", request.externalReferences
+        )
         return BillManagerResponse(**result)
 
     def change_opt_in(
@@ -665,7 +720,9 @@ class BillManagerService:
     ) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerChangeOptInRequest(**request)
-        result = self._post("BILL_MANAGER_CHANGE_OPTIN", request.model_dump())
+        result = self._post_bill_manager(
+            "BILL_MANAGER_CHANGE_OPTIN", to_wire_dict(request)
+        )
         return BillManagerResponse(**result)
 
 
@@ -676,7 +733,7 @@ class B2BExpressService:
     def send(self, request: B2BExpressRequest | dict[str, Any]) -> B2BExpressResponse:
         if isinstance(request, dict):
             request = B2BExpressRequest(**request)
-        result = self._post("B2B_EXPRESS", request.model_dump())
+        result = self._post("B2B_EXPRESS", to_wire_dict(request))
         return B2BExpressResponse(**result)
 
     @staticmethod
@@ -702,7 +759,7 @@ class RatibaService:
     def create_standing_order(self, request: RatibaRequest | dict[str, Any]) -> RatibaResponse:
         if isinstance(request, dict):
             request = RatibaRequest(**request)
-        result = self._post("RATIBA", request.model_dump())
+        result = self._post("RATIBA", to_wire_dict(request))
         return RatibaResponse(**result)
 
 
@@ -723,7 +780,7 @@ class TaxRemittanceService:
                     request.SecurityCredential = self._config.security_credential
                 if not request.Initiator and self._config.initiator_name:
                     request.Initiator = self._config.initiator_name
-        result = self._post("TAX_REMITTANCE", request.model_dump())
+        result = self._post("TAX_REMITTANCE", to_wire_dict(request))
         return TaxRemittanceResponse(**result)
 
 
@@ -747,7 +804,7 @@ class MobileCenterService:
     ) -> MobileCenterPurchaseResponse:
         if isinstance(request, dict):
             request = MobileCenterPurchaseRequest(**request)
-        result = self._post("MOBILE_CENTER_PURCHASE", request.model_dump())
+        result = self._post("MOBILE_CENTER_PURCHASE", to_wire_dict(request))
         return MobileCenterPurchaseResponse(**result)
 
     def check_status(
@@ -769,7 +826,7 @@ class AgeOnNetworkService:
     def query(self, request: AgeOnNetworkRequest | dict[str, Any]) -> AgeOnNetworkResponse:
         if isinstance(request, dict):
             request = AgeOnNetworkRequest(**request)
-        result = self._post("AGE_ON_NETWORK", request.model_dump())
+        result = self._post("AGE_ON_NETWORK", to_wire_dict(request))
         return AgeOnNetworkResponse(**result)
 
 
@@ -782,7 +839,7 @@ class MobileNumberValidationService:
     ) -> MobileNumberValidationResponse:
         if isinstance(request, dict):
             request = MobileNumberValidationRequest(**request)
-        result = self._post("MOBILE_NUMBER_VALIDATION", request.model_dump())
+        result = self._post("MOBILE_NUMBER_VALIDATION", to_wire_dict(request))
         return MobileNumberValidationResponse(**result)
 
 
@@ -801,7 +858,7 @@ class B2CHakikishaService:
             request.header.timestamp = str(int(time.time()))
         _validate_phone(request.body.msisdn, "msisdn")
         _validate_shortcode(request.body.shortcode, "shortcode")
-        result = self._post("B2C_HAKIKISHA", request.model_dump())
+        result = self._post("B2C_HAKIKISHA", to_wire_dict(request))
         return B2CHakikishaResponse(**result)
 
 
