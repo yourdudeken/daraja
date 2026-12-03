@@ -30,6 +30,7 @@ mpesa.dynamicQR                  // DynamicQRService
 mpesa.businessGoods              // BusinessGoodsService
 mpesa.queryOrgInfo               // QueryOrgInfoService
 mpesa.imsi                       // IMSIService
+mpesa.imsiV2                     // IMSIV2Service
 mpesa.iot                        // IoTSIMService
 mpesa.b2Pochi                    // B2PochiService
 mpesa.lipaNaBonga               // LipaNaBongaService
@@ -124,7 +125,16 @@ mpesa.queryOrgInfo.query(req)
 ### IMSIService
 
 ```typescript
-mpesa.imsi.query(req)
+mpesa.imsi.query(req)    // V1 age/swap lookup at /imsi/v1/checkATI
+```
+
+### IMSIV2Service
+
+Repository-derived hashed-only IMSI lookup. Distinct from `IMSIService`; it calls
+`/imsi-lookup/v1/checkATI` and returns `{ hashedImsi }` only.
+
+```typescript
+mpesa.imsiV2.query(req)
 ```
 
 ### IoTSIMService

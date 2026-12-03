@@ -119,6 +119,7 @@ mpesa.dynamic_qr_service        # DynamicQRService
 mpesa.business_goods_service    # BusinessGoodsService
 mpesa.query_org_info_service    # QueryOrgInfoService
 mpesa.imsi_service              # IMSIService
+mpesa.imsi_v2_service           # IMSIV2Service
 mpesa.iot_service               # IoTSIMService
 mpesa.b2pochi_service           # B2PochiService
 mpesa.lipa_na_bonga_service     # LipaNaBongaService
@@ -139,16 +140,16 @@ mpesa.b2c_account_top_up_service # (returns B2BService)
 
 ## Service Classes
 
-Importable from `daraja.services`. All of the following are also exported from the `daraja` top-level, except `MobileCenterService`, `AgeOnNetworkService`, `MobileNumberValidationService`, and `B2CHakikishaService`, which are importable from `daraja.services` only:
+Importable from `daraja.services` and exported from the `daraja` top-level:
 
 ```
 STKPushService, C2BService, B2CService, B2BService, ReversalService,
 TransactionStatusService, AccountBalanceService, DynamicQRService,
-BusinessGoodsService, QueryOrgInfoService, IMSIService, IoTSIMService,
-B2PochiService, LipaNaBongaService, PullTransactionsService, SwapService,
-BillManagerService, B2BExpressService, RatibaService, TaxRemittanceService,
-MobileCenterService, AgeOnNetworkService, MobileNumberValidationService,
-B2CHakikishaService
+BusinessGoodsService, QueryOrgInfoService, IMSIService, IMSIV2Service,
+IoTSIMService, B2PochiService, LipaNaBongaService, PullTransactionsService,
+SwapService, BillManagerService, B2BExpressService, RatibaService,
+TaxRemittanceService, MobileCenterService, AgeOnNetworkService,
+MobileNumberValidationService, B2CHakikishaService
 ```
 
 `C2BHakikishaHandler` (the receiver-side C2B Hakikisha handler) **is** exported from the `daraja` top-level, alongside `WebhookManager`.
@@ -173,7 +174,8 @@ callable.
 | `DynamicQRService` | `generate(req)` |
 | `BusinessGoodsService` | `buy_goods(req)`, `pay_bill(req)` |
 | `QueryOrgInfoService` | `query(req)` |
-| `IMSIService` | `query(req)` |
+| `IMSIService` | `query(req)` (V1 age/swap lookup at `/imsi/v1/checkATI`) |
+| `IMSIV2Service` | `query(req)` (repository-derived hashed-only lookup at `/imsi-lookup/v1/checkATI`) |
 | `IoTSIMService` | `manage(req)`, `get_all_sims()`, `query_life_cycle_status()`, `query_customer_info()`, `activate_sim()`, `get_activation_trends()`, `rename_asset()`, `suspend_unsuspend()`, `search_messages()`, `filter_messages()`, `delete_message_thread()`, `get_all_messages()`, `send_single_message()`, `delete_message()` |
 | `B2PochiService` | `send(req)` |
 | `LipaNaBongaService` | `calculate(req)`, `redeem(req)` |
@@ -438,10 +440,10 @@ Also exports: `StructuredLogger`, `Tracer`, `NoopTracer`, `Span`, `SpanContext`,
 
 Request/response models are Pydantic models. Most are exported from the `daraja` top-level:
 
-`STKPushRequest`, `STKPushResponse`, `STKQueryRequest`, `STKQueryResponse`, `STKCallbackPayload`, `C2BRegisterURLRequest`, `C2BSimulateRequest`, `C2BResponse`, `B2CRequest`, `B2CResponse`, `ReversalRequest`, `ReversalResponse`, `TransactionStatusRequest`, `TransactionStatusResponse`, `AccountBalanceRequest`, `AccountBalanceResponse`, `AccountInfo`, `AccountBalanceResult`, `DynamicQRRequest`, `DynamicQRResponse`, `MpesaResult`, `BusinessBuyGoodsRequest`, `BusinessPayBillRequest`, `BusinessGoodsResponse`, `QueryOrgInfoRequest`, `QueryOrgInfoResponse`, `IMSIRequest`, `IMSIResponse`, `IoTSIMRequest`, `IoTSIMResponse`, `B2PochiRequest`, `B2PochiResponse`, `LipaNaBongaCalculateRequest`, `LipaNaBongaCalculateResponse`, `LipaNaBongaRedeemRequest`, `LipaNaBongaRedeemResponse`, `PullTransactionsRegisterRequest`, `PullTransactionsRegisterResponse`, `PullTransactionsQueryRequest`, `PullTransactionsQueryResponse`, `SwapRequest`, `SwapResponse`, `B2BExpressRequest`, `B2BExpressResponse`, `B2CAccountTopUpRequest`, `B2CAccountTopUpResponse`, `BillManagerResponse`, `BillManagerOptInRequest`, `BillManagerOptInResponse`, `BillManagerInvoiceItem`, `BillManagerSingleInvoiceRequest`, `BillManagerBulkInvoiceRequest`, `BillManagerReconciliationRequest`, `BillManagerCancelSingleRequest`, `BillManagerCancelBulkRequest`, `BillManagerChangeOptInRequest`, `RatibaRequest`, `RatibaResponse`, `RatibaResponseHeader`, `RatibaResponseBody`, `RatibaCallbackResponse`, `TaxRemittanceRequest`, `TaxRemittanceResponse`, `AccessTokenResponse`, `IoTHeader`, `IoTAllSIMsRequest`, `IoTSIMDesc`, `IoTAllSIMsResponse`, `IoTQueryLifeCycleRequest`, `IoTQueryLifeCycleResponse`, `IoTQueryCustomerInfoRequest`, `IoTQueryCustomerInfoResponse`, `IoTSIMActivationRequest`, `IoTSIMActivationResponse`, `IoTActivationTrendsRequest`, `IoTActivationTrendsResponse`, `IoTRenameAssetRequest`, `IoTRenameAssetResponse`, `IoTSuspendUnsuspendRequest`, `IoTSuspendUnsuspendResponse`, `IoTSearchMessagesRequest`, `IoTSearchMessagesResponse`, `IoTFilterMessagesRequest`, `IoTFilterMessagesResponse`, `IoTDeleteThreadRequest`, `IoTDeleteThreadResponse`, `IoTAllMessagesRequest`, `IoTAllMessagesResponse`, `IoTSendSingleMessageRequest`, `IoTSendSingleMessageResponse`, `IoTDeleteMessageRequest`, `IoTDeleteMessageResponse`.
+`STKPushRequest`, `STKPushResponse`, `STKQueryRequest`, `STKQueryResponse`, `STKCallbackPayload`, `C2BRegisterURLRequest`, `C2BSimulateRequest`, `C2BResponse`, `B2CRequest`, `B2CResponse`, `ReversalRequest`, `ReversalResponse`, `TransactionStatusRequest`, `TransactionStatusResponse`, `AccountBalanceRequest`, `AccountBalanceResponse`, `AccountInfo`, `AccountBalanceResult`, `DynamicQRRequest`, `DynamicQRResponse`, `MpesaResult`, `BusinessBuyGoodsRequest`, `BusinessPayBillRequest`, `BusinessGoodsResponse`, `QueryOrgInfoRequest`, `QueryOrgInfoResponse`, `IMSIRequest`, `IMSIResponse`, `IMSIV2Request`, `IMSIV2Response`, `IoTSIMRequest`, `IoTSIMResponse`, `B2PochiRequest`, `B2PochiResponse`, `LipaNaBongaCalculateRequest`, `LipaNaBongaCalculateResponse`, `LipaNaBongaRedeemRequest`, `LipaNaBongaRedeemResponse`, `PullTransactionsRegisterRequest`, `PullTransactionsRegisterResponse`, `PullTransactionsQueryRequest`, `PullTransactionsQueryResponse`, `SwapRequest`, `SwapResponse`, `B2BExpressRequest`, `B2BExpressResponse`, `B2CAccountTopUpRequest`, `B2CAccountTopUpResponse`, `BillManagerResponse`, `BillManagerOptInRequest`, `BillManagerOptInResponse`, `BillManagerInvoiceItem`, `BillManagerSingleInvoiceRequest`, `BillManagerBulkInvoiceRequest`, `BillManagerReconciliationRequest`, `BillManagerCancelSingleRequest`, `BillManagerCancelBulkRequest`, `BillManagerChangeOptInRequest`, `RatibaRequest`, `RatibaResponse`, `RatibaResponseHeader`, `RatibaResponseBody`, `RatibaCallbackResponse`, `TaxRemittanceRequest`, `TaxRemittanceResponse`, `AccessTokenResponse`, `IoTHeader`, `IoTAllSIMsRequest`, `IoTSIMDesc`, `IoTAllSIMsResponse`, `IoTQueryLifeCycleRequest`, `IoTQueryLifeCycleResponse`, `IoTQueryCustomerInfoRequest`, `IoTQueryCustomerInfoResponse`, `IoTSIMActivationRequest`, `IoTSIMActivationResponse`, `IoTActivationTrendsRequest`, `IoTActivationTrendsResponse`, `IoTRenameAssetRequest`, `IoTRenameAssetResponse`, `IoTSuspendUnsuspendRequest`, `IoTSuspendUnsuspendResponse`, `IoTSearchMessagesRequest`, `IoTSearchMessagesResponse`, `IoTFilterMessagesRequest`, `IoTFilterMessagesResponse`, `IoTDeleteThreadRequest`, `IoTDeleteThreadResponse`, `IoTAllMessagesRequest`, `IoTAllMessagesResponse`, `IoTSendSingleMessageRequest`, `IoTSendSingleMessageResponse`, `IoTDeleteMessageRequest`, `IoTDeleteMessageResponse`.
 
-Mobile Center, Age on Network, and Mobile Number Validation models are importable from `daraja.models` (used by the corresponding `Mpesa` methods but not re-exported top-level):
+Mobile Center, Age on Network, Mobile Number Validation, and B2CHakikisha models are importable from both `daraja.models` and the `daraja` top-level:
 
-`MobileCenterFetchOffersRequest`, `MobileCenterFetchOffersResponse`, `MobileCenterPurchaseRequest`, `MobileCenterPurchaseResponse`, `MobileCenterStatusRequest`, `MobileCenterStatusResponse`, `AgeOnNetworkRequest`, `AgeOnNetworkResponse`, `MobileNumberValidationRequest`, `MobileNumberValidationResponse`.
+`MobileCenterFetchOffersRequest`, `MobileCenterFetchOffersResponse`, `MobileCenterPurchaseRequest`, `MobileCenterPurchaseResponse`, `MobileCenterStatusRequest`, `MobileCenterStatusResponse`, `MobileCenterChildOffer`, `MobileCenterCharacteristicValue`, `MobileCenterRelatedSubscription`, `MobileCenterLineItem`, `MobileCenterPurchaseHeader`, `AgeOnNetworkRequest`, `AgeOnNetworkResponse`, `MobileNumberValidationRequest`, `MobileNumberValidationResponse`, `B2CHakikishaRequestHeader`, `B2CHakikishaRequestBody`, `B2CHakikishaRequest`, `B2CHakikishaResponseHeader`, `B2CHakikishaCustomerName`, `B2CHakikishaResponse`.
 
-Additional callback/result models importable from `daraja.models`: `STKCallbackDetail`, `STKCallbackBody`, `STKCallbackMetadata`, `CallbackItem`, `C2BValidationRequest`, `C2BValidationResponse`, `ResultDetail`, `ResultParameterItem`, `CallbackResultParams`, `CallbackReferenceItem`, `CallbackReferenceData`, `PullTransactionItem`, `LipaNaBongaHeader`, `MobileCenterChildOffer`, `MobileCenterCharacteristicValue`, `MobileCenterRelatedSubscription`, `MobileCenterLineItem`, `MobileCenterPurchaseHeader`.
+Additional callback/result models importable from `daraja.models`: `STKCallbackDetail`, `STKCallbackBody`, `STKCallbackMetadata`, `CallbackItem`, `C2BValidationRequest`, `C2BValidationResponse`, `ResultDetail`, `ResultParameterItem`, `CallbackResultParams`, `CallbackReferenceItem`, `CallbackReferenceData`, `PullTransactionItem`, `LipaNaBongaHeader`.

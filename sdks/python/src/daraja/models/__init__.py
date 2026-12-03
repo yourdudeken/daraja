@@ -544,6 +544,10 @@ class IMSIResponse(BaseModel):
     customerNumber: str = ""
 
 
+class IMSIV2Request(BaseModel):
+    customerNumber: str = ""
+
+
 class IMSIV2Response(BaseModel):
     """Repository-derived hashed-only V2 response; V1 age/swap fields are forbidden."""
 
@@ -1230,6 +1234,8 @@ __all__ = [
     "QueryOrgInfoResponse",
     "IMSIRequest",
     "IMSIResponse",
+    "IMSIV2Request",
+    "IMSIV2Response",
     "IoTSIMRequest",
     "IoTSIMResponse",
     "B2PochiRequest",

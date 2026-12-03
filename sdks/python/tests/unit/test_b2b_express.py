@@ -1,3 +1,6 @@
+import pytest
+
+from daraja.exceptions import ValidationError
 from daraja.services import B2BExpressService
 
 
@@ -40,3 +43,26 @@ class TestB2BExpressParseCallback:
         assert result["success"] is False
         assert result["resultCode"] == "4001"
         assert result["paymentReference"] == "MAndbubry3hi"
+
+    @pytest.mark.parametrize(
+        "code,expected_success",
+        [("0", True), (0, True), (0.0, True), ("1", False), (1, False), ("4001", False)],
+    )
+    def test_normalizes_scalar_result_codes(self, code, expected_success):
+        result = B2BExpressService.parse_callback({"resultCode": code})
+
+        assert result["success"] is expected_success
+        assert result["resultCode"] == ("0" if isinstance(code, (int, float)) and code == 0 and not isinstance(code, bool) else str(code))
+
+    @pytest.mark.parametrize("code", [None, [], {}, ["0"], {"value": "0"}])
+    def test_rejects_non_scalar_result_codes(self, code):
+        with pytest.raises(ValidationError, match="scalar"):
+            B2BExpressService.parse_callback({"resultCode": code})
+
+    def test_rejects_missing_result_code(self):
+        with pytest.raises(ValidationError, match="scalar"):
+            B2BExpressService.parse_callback({})
+
+    def test_rejects_non_object_payload(self):
+        with pytest.raises(ValidationError, match="JSON object"):
+            B2BExpressService.parse_callback(["0"])

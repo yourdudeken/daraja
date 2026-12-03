@@ -1,4 +1,6 @@
+import json
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -75,6 +77,49 @@ class TestAccountBalanceParseBalanceString:
             AccountBalanceService.parse_balance_string(
                 "Working Account|KES|not-a-number|20.20|0.00|7.77"
             )
+
+    def test_rejects_non_decimal_sixth_field(self):
+        with pytest.raises(ValidationError, match="non-decimal"):
+            AccountBalanceService.parse_balance_string(
+                "Working Account|KES|100.10|20.20|0.00|not-a-number"
+            )
+
+    @pytest.mark.parametrize("value", ["1E3", " 1.00 ", "+1.00", "NaN", "Infinity"])
+    def test_rejects_non_canonical_decimal_spellings(self, value):
+        # Both SDKs accept only plain decimal strings; exponent notation,
+        # surrounding whitespace, and a leading plus are not canonical.
+        with pytest.raises(ValidationError, match="non-decimal"):
+            AccountBalanceService.parse_balance_string(
+                f"Working Account|KES|100.10|20.20|0.00|{value}"
+            )
+
+    def test_parses_canonical_ac10_fixture(self):
+        fixture_path = (
+            Path(__file__).resolve().parents[1]
+            / "fixtures"
+            / "canonical_payloads.json"
+        )
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))["fixtures"][
+            "account_balance_six_part"
+        ]
+
+        result = AccountBalanceService.parse_balance_string(
+            fixture["resultParameterValue"]
+        )
+
+        assert result.workingAccount is not None
+        assert str(result.workingAccount.availableBalance) == fixture["parsed"][
+            "availableBalance"
+        ]
+        assert str(result.workingAccount.unclearedFunds) == fixture["parsed"][
+            "unclearedFunds"
+        ]
+        assert str(result.workingAccount.reservedFunds) == fixture["parsed"][
+            "reservedFunds"
+        ]
+        assert str(result.workingAccount.unmappedValue) == fixture["parsed"][
+            "unmappedValue"
+        ]
 
     def test_rejects_malformed_string(self):
         with pytest.raises(ValidationError):

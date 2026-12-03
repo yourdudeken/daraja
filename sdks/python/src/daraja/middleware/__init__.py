@@ -1,8 +1,9 @@
 import json
 from typing import TYPE_CHECKING, Any
 
-from daraja.exceptions import WebhookVerificationError
+from daraja.exceptions import ValidationError, WebhookVerificationError
 from daraja.middleware.django import create_django_health_view, create_django_view
+from daraja.models import classify_c2b_payload
 from daraja.middleware.flask import create_flask_blueprint
 from daraja.webhooks import WebhookManager, WebhookVerificationContext
 
@@ -115,10 +116,13 @@ def create_fastapi_router(
             else:
                 webhook_manager.dispatch_verified_event("b2c:result", body)
         elif body.get("TransactionType"):
-            if body.get("TransID"):
-                webhook_manager.dispatch_verified_event("c2b:confirmation", body)
-            else:
-                webhook_manager.dispatch_verified_event("c2b:validation", body)
+            # Classify by typed shape, not `TransID` presence: validation
+            # callbacks also carry a `TransID` (FR-08, AC-12).
+            try:
+                kind = classify_c2b_payload(body)
+            except ValidationError as exc:
+                raise HTTPException(status_code=400, detail="Ambiguous C2B callback payload") from exc
+            webhook_manager.dispatch_verified_event(kind, body)
         else:
             raise HTTPException(status_code=400, detail="Unknown webhook event type")
 

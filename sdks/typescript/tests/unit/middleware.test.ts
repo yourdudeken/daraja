@@ -3,6 +3,8 @@ import { createHmac } from "node:crypto";
 import { createExpressMiddleware } from "../../src/middleware/express.js";
 import { createFastifyPlugin } from "../../src/middleware/fastify.js";
 import { WebhookManager } from "../../src/webhooks/index.js";
+import { classifyC2BCallback } from "../../src/utils/index.js";
+import { ValidationError } from "../../src/errors/index.js";
 import type { WebhookEvent } from "../../src/webhooks/index.js";
 
 const CHECK_HEADER = "x-internal-callback-check";
@@ -71,6 +73,26 @@ function b2cResultBody() {
         ],
       },
     },
+  };
+}
+
+function c2bBody(orgAccountBalance: string) {
+  // Both validation and confirmation callbacks carry a `TransID`; the shape
+  // difference is the (blank vs populated) OrgAccountBalance field.
+  return {
+    TransactionType: "CustomerPayBillOnline",
+    TransID: "synthetic-trans-id",
+    TransTime: "20240101000000",
+    TransAmount: "100.00",
+    BusinessShortCode: "600000",
+    BillRefNumber: "synthetic-ref",
+    InvoiceNumber: "",
+    OrgAccountBalance: orgAccountBalance,
+    ThirdPartyTransID: "",
+    MSISDN: "254708374149",
+    FirstName: "Synth",
+    MiddleName: "",
+    LastName: "Etic",
   };
 }
 
@@ -156,8 +178,41 @@ describe("middleware result routing", () => {
         const event = handleEvent.mock.calls[0][0] as WebhookEvent;
         expect(event.type).toBe("b2c:result");
       });
+
+      it("routes a validation callback with a TransID to c2b:validation by shape", async () => {
+        const { handleEvent, webhookManager } = makeHandler();
+
+        await run(c2bBody(""), webhookManager);
+
+        expect(handleEvent).toHaveBeenCalledTimes(1);
+        const event = handleEvent.mock.calls[0][0] as WebhookEvent;
+        expect(event.type).toBe("c2b:validation");
+      });
+
+      it("routes a confirmation callback to c2b:confirmation by shape", async () => {
+        const { handleEvent, webhookManager } = makeHandler();
+
+        await run(c2bBody("1000.00"), webhookManager);
+
+        expect(handleEvent).toHaveBeenCalledTimes(1);
+        const event = handleEvent.mock.calls[0][0] as WebhookEvent;
+        expect(event.type).toBe("c2b:confirmation");
+      });
     });
   }
+});
+
+describe("classifyC2BCallback", () => {
+  it("does not use TransID presence as the discriminator", () => {
+    expect(classifyC2BCallback(c2bBody(""))).toBe("c2b:validation");
+    expect(classifyC2BCallback(c2bBody("1234.00"))).toBe("c2b:confirmation");
+  });
+
+  it("rejects an ambiguous payload with a typed validation error", () => {
+    const { TransID: _transID, ...missingTransID } = c2bBody("0.00");
+    expect(() => classifyC2BCallback(missingTransID)).toThrow(ValidationError);
+    expect(() => classifyC2BCallback(["not-an-object"])).toThrow(ValidationError);
+  });
 });
 
 describe("webhook authenticity fail-closed middleware", () => {

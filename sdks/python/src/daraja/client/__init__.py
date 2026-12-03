@@ -49,6 +49,8 @@ from daraja.models import (
     DynamicQRResponse,
     IMSIRequest,
     IMSIResponse,
+    IMSIV2Request,
+    IMSIV2Response,
     IoTSIMRequest,
     IoTSIMResponse,
     LipaNaBongaCalculateRequest,
@@ -147,6 +149,7 @@ if TYPE_CHECKING:
         C2BService,
         DynamicQRService,
         IMSIService,
+        IMSIV2Service,
         IoTSIMService,
         LipaNaBongaService,
         MobileCenterService,
@@ -939,6 +942,14 @@ class Mpesa:
         result = self._post("IMSI", to_wire_dict(request))
         return IMSIResponse(**result)
 
+    def imsi_v2_query(
+        self, request: IMSIV2Request | dict[str, Any]
+    ) -> IMSIV2Response:
+        if isinstance(request, dict):
+            request = IMSIV2Request(**request)
+        result = self._post("IMSI_V2", to_wire_dict(request))
+        return IMSIV2Response(**result)
+
     def iot_manage(
         self, request: IoTSIMRequest | dict[str, Any]
     ) -> IoTSIMResponse:
@@ -967,6 +978,13 @@ class Mpesa:
         from daraja.services import IMSIService
 
         return IMSIService(self._post)
+
+    @property
+    def imsi_v2_service(self) -> IMSIV2Service:
+
+        from daraja.services import IMSIV2Service
+
+        return IMSIV2Service(self._post)
 
     @property
     def iot_service(self) -> IoTSIMService:

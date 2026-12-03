@@ -1,7 +1,8 @@
 from typing import TYPE_CHECKING, Any
 
 from daraja import __version__
-from daraja.exceptions import WebhookVerificationError
+from daraja.exceptions import ValidationError, WebhookVerificationError
+from daraja.models import classify_c2b_payload
 from daraja.webhooks import WebhookManager, WebhookVerificationContext
 
 if TYPE_CHECKING:
@@ -75,10 +76,13 @@ def create_django_view(
             else:
                 webhook_manager.dispatch_verified_event("b2c:result", body)
         elif body.get("TransactionType"):
-            if body.get("TransID"):
-                webhook_manager.dispatch_verified_event("c2b:confirmation", body)
-            else:
-                webhook_manager.dispatch_verified_event("c2b:validation", body)
+            # Classify by typed shape, not `TransID` presence: validation
+            # callbacks also carry a `TransID` (FR-08, AC-12).
+            try:
+                kind = classify_c2b_payload(body)
+            except ValidationError:
+                return HttpResponseBadRequest("Ambiguous C2B callback payload")
+            webhook_manager.dispatch_verified_event(kind, body)
         else:
             return HttpResponseBadRequest("Unknown webhook event type")
 

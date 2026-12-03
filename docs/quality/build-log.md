@@ -285,3 +285,74 @@
 - **Review disposition — `@code-reviewer`:** `STATUS: ok`, no blockers; recommendation merge-ready. Minor checklist drift and a stale `FR-44` comment were noted; the comment was fixed and this entry closes the checklist. The reviewer noted that `tax_remittance` is stricter than “may remain sandbox-only” (fail-closed even in sandbox), which is the recorded D-05 posture from C3.1, not a new requirement.
 - **Residual risks:** Docker image build remains unexecuted offline; Tax Remittance stays unavailable until canonical evidence and a human release decision; no live Daraja call or real credential was used.
 - **Spec IDs:** `FR-27`, `FR-28`, `FR-29`, `FR-30`, `FR-32`, `NFR-10`, `AC-32`, `AC-33`, `AC-34`, `AC-35`, `AC-37`, `D-04`, `D-05`, `D-06`, `D-11`, `RG-04`, `RG-05`, `RG-06`, `RG-09`.
+
+## M4 — MCP production safeguards and HTTP trust boundary
+
+### C4.1–C4.4 implementation and verification
+
+- **Commands / working directories:** `npx vitest run tests/transport.test.ts tests/server.test.ts tests/config.test.ts tests/audit.test.ts` and `npm run lint` in `mcp`; the observability scrub re-check `npx vitest run tests/server.test.ts tests/transport.test.ts tests/audit.test.ts` in `mcp`; the security reviewer's cross-suite `npx vitest run tests/transport.test.ts tests/server.test.ts tests/config.test.ts tests/audit.test.ts` and `npx tsc --noEmit` in `mcp`.
+- **Observed results:** Final M4 slice `4` files / `98 passed in 8.25s`; `npm run lint` (`tsc --noEmit`) exited `0` with no output. The earlier security re-check and observability scrub re-check both reported clean (`98 passed` and `75 passed` respectively) with `npx tsc --noEmit` exit `0`. No live Daraja call, real credential, production shortcode, or customer MSISDN was used.
+- **Implemented behavior:** Production exclusion is structural in `mcp/src/tools/index.ts` via `isProductionExcluded()` — sandbox-only tools, every `tax_remittance` variant, and every IoT-prefixed tool are excluded even when named in an allowlist. `c2b_register_url` is production-privileged through `PRIVILEGED_TOOLS` and requires confirmation or dry-run. MCP HTTP auth is required by default and invalid startup configuration fails fast without an auth-disable mitigation. Per-IP rate limits, bounded sessions with idle eviction, origin/host allowlists, documented proxy-trust behavior, and redacted audit records with real durations are covered by the in-process local HTTP harness.
+- **Changed files:** `mcp/src/tools/index.ts`, `mcp/tests/server.test.ts`, `mcp/tests/transport.test.ts`, `mcp/tests/config.test.ts`, `mcp/tests/audit.test.ts`, `docs/quality/build-log.md`, `plans/08-build-checklist.md`.
+- **Review disposition — `@security-reviewer`:** Follow-up `STATUS: ok`; both prior findings are closed. The reviewer independently ran the four-file M4 slice (`98 passed`) and `npx tsc --noEmit` (exit `0`), confirming auth-by-default, fail-fast config, structural production exclusion, and no new trust-boundary defect.
+- **Review disposition — `@observability-engineer` (audit scrub):** The audit-output scrub fix was verified with the three-file re-run (`75 passed`); audit records carry real durations and omit secrets/unnecessary PII.
+- **Residual risks (recorded, not blockers):** Docker image build was not executed offline. Non-canonical alias names beyond the covered matrix are untested. Empty `MCP_ALLOWED_ORIGINS`/`MCP_ALLOWED_HOSTS` lists allow all and matching is exact-only. A misconfigured `MCP_TRUST_PROXY` can spoof `req.ip`. Audit cannot detect a bare unlabeled high-entropy secret, and a local-format `07…` MSISDN in free text is not masked.
+- **Spec IDs:** `FR-17`, `FR-18`, `FR-29`, `FR-30`, `FR-31`, `NFR-01`, `NFR-03`, `NFR-05`, `NFR-08`, `AC-22`, `AC-23`, `AC-34`, `AC-35`, `AC-36`, `AC-44`, `D-05`, `D-06`, `RG-01`, `RG-05`, `RG-06`, `RG-13`.
+
+## M5 — SDK wire contracts and cross-language parity
+
+### C5.1 Centralized serialization and shared validation
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_serialization_parity.py tests/unit/test_b2c_originator_required.py tests/unit/test_b2pochi_originator_optional.py tests/test_client_credentials.py -q` and the broader `python -m pytest tests/unit -q` in `sdks\python`; `npx tsc --noEmit` and `npx vitest run tests/unit/serialization-parity.test.ts tests/unit/client-mock.test.ts` in `sdks\typescript`.
+- **Observed results:** Python targeted slice `28 passed`; broader slice `177 passed`. TypeScript `tsc` clean and `23 passed`.
+- **Implemented behavior:** One shared serializer per SDK omits absent optional fields, preserves `0`/`false`, and routes direct-client and service calls through the same request validation.
+- **Changed files:** `sdks/python/src/daraja/models/__init__.py`, `sdks/python/src/daraja/services/__init__.py`, `sdks/python/src/daraja/client/__init__.py`, `sdks/python/src/daraja/client/async_client.py`, `sdks/typescript/src/utils/index.ts`, `sdks/typescript/src/services/*.ts`, `sdks/typescript/tests/unit/serialization-parity.test.ts`, `sdks/python/tests/unit/test_serialization_parity.py`.
+- **Spec IDs:** `FR-02`, `FR-13`, `FR-16`, `NFR-02`, `AC-03`, `AC-17`, `AC-21`.
+
+### C5.2 Bill Manager `appKey` header
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_bill_manager.py -q` in `sdks\python`; `npx tsc --noEmit` and `npx vitest run tests/unit/services.test.ts tests/unit/client-mock.test.ts` in `sdks\typescript`.
+- **Observed results:** Python `9 passed`; TypeScript `tsc` clean and `84 passed`.
+- **Implemented behavior:** Bill Manager requires a config-supplied `appKey` header on every operation, resolves the header before any network attempt, and fails closed when absent. No unstated method was claimed.
+- **Changed files:** `sdks/python/src/daraja/services/__init__.py`, `sdks/python/src/daraja/client/{__init__.py,async_client.py}`, `sdks/python/tests/unit/test_bill_manager.py`, `sdks/typescript/src/services/bill-manager.ts`, `sdks/typescript/tests/unit/services.test.ts`, `docs/apis/bill-manager.md`.
+- **Spec IDs:** `FR-05`, `NFR-08`, `AC-09`, `OQ-03`, `RG-03`.
+
+### C5.3 Six-part account balance with `unmappedValue`
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_account_balance.py -q`, `python -m pytest tests/unit/test_account_balance.py tests/unit/test_models.py tests/unit/test_services.py -q`, and `python -m ruff check src/daraja/services/__init__.py tests/unit/test_account_balance.py` in `sdks\python`; `npx tsc --noEmit -p tsconfig.json` and `npx vitest run tests/unit/account-balance.test.ts` in `sdks\typescript`.
+- **Observed results:** Python `test_account_balance.py` `16 passed`; combined `79 passed in 1.65s`; `ruff` `All checks passed!`. TypeScript `17 passed in 1.22s`; `tsc` clean (no output).
+- **Implemented behavior:** Both SDKs require exactly six parts, reject malformed records, and expose the sixth only as opaque `unmappedValue`. No financial logic reads `unmappedValue`. After the data review, the Python parser now enforces the same plain-decimal grammar as TypeScript (`-?\d+(?:\.\d+)?`), so `1E3`, ` 1.00 `, and `+1.00` are rejected consistently. Both suites assert a malformed sixth field directly and parse the canonical AC-10 `Working Account|KES|1000|900|50|75` fixture. The migration note in `docs/apis/account-balance.md` and the `docs/getting-started/upgrading.md` table now cover old behavior, new behavior, caller action, version impact, removal of inferred `currentBalance`/`unclearFunds` names, and rollback/forward-fix.
+- **Changed files:** `sdks/python/src/daraja/models/__init__.py`, `sdks/python/src/daraja/services/__init__.py`, `sdks/typescript/src/services/account-balance.ts`, `sdks/typescript/src/types/index.ts`, `sdks/python/tests/unit/test_account_balance.py`, `sdks/typescript/tests/unit/account-balance.test.ts`, `docs/apis/account-balance.md`, `docs/getting-started/upgrading.md`.
+- **Review disposition — `@data-reviewer`:** `STATUS: issues-found` on the first pass. Blocking finding F1 (incomplete AC-46 migration note) is closed by the expanded account-balance and upgrade notes. Non-blocking F2 (Python accepted exponent/whitespace/leading-plus where TypeScript rejected them) is closed by the shared strict decimal grammar and parity regressions. Non-blocking F3 (malformed sixth field not exercised; canonical fixture unused) is closed by direct sixth-field rejection tests in both SDKs and canonical-fixture assertions. F4 confirmed the six-part behavior, opaque `unmappedValue`, and absence of financial reads. C5.3 is checked off after this fix round.
+- **Spec IDs:** `FR-06`, `NFR-02`, `AC-10`, `AC-46`, `D-12`, `RG-10`.
+
+### C5.4 Lipa Na Bonga paths, C2B shape classification, B2B Express normalization
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_b2b_express.py tests/unit/test_middleware.py tests/unit/test_lipa_na_bonga.py -q` in `sdks\python`; `npx vitest run tests/unit/b2b-express.test.ts tests/unit/middleware.test.ts tests/unit/lipa-na-bonga.test.ts` and `npx tsc --noEmit -p tsconfig.json` in `sdks\typescript`.
+- **Observed results:** Python `47 passed, 1 warning in 12.01s`; TypeScript `31 passed in 2.10s`; `tsc` clean.
+- **Implemented behavior:** Lipa Na Bonga uses the canonical `/lipa/na/bonga/v2/api/v2/calculator/amount` and `/lipa/na/bonga/v2/api/v1/merchant-redemptions/initiate` paths. C2B callbacks are classified by typed payload shape, not `TransID` presence, and Express/Fastify reject invalid shapes with typed 400s. B2B Express normalizes `"0"`/`0` to success and rejects non-scalar codes. Python C2B fixtures carry `TransID` as the typed shape requires.
+- **Changed files:** `sdks/typescript/src/utils/index.ts`, `sdks/typescript/src/middleware/{express.ts,fastify.ts}`, `sdks/typescript/src/services/b2b-express.ts`, `sdks/typescript/src/types/index.ts`, `sdks/typescript/tests/unit/{b2b-express.test.ts,middleware.test.ts,lipa-na-bonga.test.ts}`, `sdks/python/src/daraja/middleware/{__init__.py,flask.py,django.py}`, `sdks/python/src/daraja/services/__init__.py`, `sdks/python/tests/unit/{test_b2b_express.py,test_middleware.py,test_lipa_na_bonga.py}`.
+- **Spec IDs:** `FR-07`, `FR-08`, `FR-15`, `AC-11`, `AC-12`, `AC-20`.
+
+### C5.5 Distinct hashed-only IMSI V2
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_root_exports.py tests/unit/test_models.py tests/unit/test_services.py tests/unit/test_client.py tests/unit/test_async_client.py -q` in `sdks\python`; `npx vitest run tests/unit/imsi-v2.test.ts tests/unit/services.test.ts tests/unit/client-mock.test.ts` and `npx tsc --noEmit -p tsconfig.json` in `sdks\typescript`.
+- **Observed results:** Python `224 passed in 119.48s`; TypeScript `87 passed in 2.58s`; `tsc` clean.
+- **Implemented behavior:** Both SDKs expose a distinct V2 operation that posts exactly to `/imsi-lookup/v1/checkATI`. Python adds `IMSIV2Request`/`IMSIV2Response`, `IMSIV2Service`, `Mpesa.imsi_v2_query`, `AsyncMpesa.imsi_v2_query`, and `imsi_v2_service`; the response model is `extra="forbid"` with `hashedImsi` only. TypeScript adds `IMSIV2Request`/`IMSIV2Response`, `IMSIV2Service`, and `Mpesa.imsiV2`. V1 (`/imsi/v1/checkATI`) and its age/swap model are unchanged, and no MCP tool was added. The `imsi-v2.test.ts` nock suite asserts the V2 path/body and that V1 still hits the V1 path.
+- **Changed files:** `sdks/python/src/daraja/{models/__init__.py,environment.py,services/__init__.py,client/__init__.py,client/async_client.py,utils/idempotency.py}`, `sdks/python/tests/unit/{test_models.py,test_services.py,test_client.py,test_async_client.py}`, `sdks/typescript/src/{environment.ts,index.ts,types/index.ts,services/index.ts,services/imsi-v2.ts}`, `sdks/typescript/tests/unit/{imsi-v2.test.ts,services.test.ts}`, `docs/python/reference.md`, `docs/typescript/reference.md`.
+- **Spec IDs:** `FR-38`, `NFR-04`, `NFR-10`, `AC-47`, `D-06`.
+
+### C5.6 Python root exports and import smoke test
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_root_exports.py -q` in `sdks\python`.
+- **Observed results:** `50 passed` (imported with the C5.5 combined run of `224 passed`).
+- **Implemented behavior:** The root `daraja` package now exports all documented `AgeOnNetwork`, `B2CHakikisha`, `MobileCenter`, and `MobileNumberValidation` models and services (plus the four supporting Mobile Center model types), with `IMSIV2Request`/`IMSIV2Response`/`IMSIV2Service`. The new import smoke test asserts each name is present, listed in `__all__`, and identical to the `daraja.models`/`daraja.services` object. Reference docs were corrected to match the now-importable surface.
+- **Changed files:** `sdks/python/src/daraja/__init__.py`, `sdks/python/tests/unit/test_root_exports.py`, `docs/python/reference.md`.
+- **Spec IDs:** `FR-41`, `AC-50`.
+
+### C5.7 M5 slice
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_bill_manager.py tests/unit/test_account_balance.py tests/unit/test_lipa_na_bonga.py tests/unit/test_models.py -q` and `python -m pytest tests/unit/test_client.py -v` in `sdks\python`; `npx vitest run tests/unit/services.test.ts tests/unit/account-balance.test.ts tests/unit/b2b-express.test.ts tests/unit/c2b.test.ts tests/unit/iot.test.ts tests/unit/imsi-v2.test.ts` in `sdks\typescript`.
+- **Observed results:** Python first slice `26 passed in 11.67s`; `test_client.py` is included in the `224 passed` run above. TypeScript `6` files / `93 passed in 3.89s`.
+- **Failure classification and fix:** Running the broader M5 Python slice exposed stale fixtures from the C5.2 header change (`BillManagerService`/`bill_manager` tests constructed clients without an `appKey`, and fakes rejected the `headers` kwarg) plus a stale async `_request` fake signature from the pull-transactions POST change. Classified as test drift (test-bug), fixed by supplying the config `bill_manager_app_key`, accepting `headers` in the fakes, and updating the async fake signature; no product code was changed to make these pass.
+- **Spec IDs:** `FR-05`, `FR-06`, `FR-07`, `FR-08`, `FR-13`, `FR-15`, `FR-16`, `FR-38`, `FR-41`, `AC-09`, `AC-10`, `AC-11`, `AC-12`, `AC-17`, `AC-20`, `AC-21`, `AC-47`, `AC-50`, `RG-03`, `RG-10`.

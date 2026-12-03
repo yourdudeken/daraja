@@ -318,6 +318,43 @@ export class Validation {
   }
 }
 
+const C2B_CALLBACK_FIELDS = [
+  "TransactionType",
+  "TransID",
+  "TransTime",
+  "TransAmount",
+  "BusinessShortCode",
+  "BillRefNumber",
+  "OrgAccountBalance",
+  "MSISDN",
+  "FirstName",
+  "LastName",
+] as const;
+
+/**
+ * Classify a C2B callback by its typed payload shape, never by `TransID`
+ * presence: validation and confirmation callbacks both carry a `TransID`.
+ * The distinguishing field is `OrgAccountBalance` — blank on validation,
+ * populated on confirmation (FR-08, AC-12).
+ */
+export function classifyC2BCallback(
+  payload: unknown,
+): "c2b:validation" | "c2b:confirmation" {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new ValidationError("C2B callback payload must be a JSON object");
+  }
+  const body = payload as Record<string, unknown>;
+  for (const field of C2B_CALLBACK_FIELDS) {
+    if (typeof body[field] !== "string") {
+      throw new ValidationError(
+        `Ambiguous C2B callback payload: missing or non-string ${field}`,
+      );
+    }
+  }
+  const orgBalance = body.OrgAccountBalance as string;
+  return orgBalance.trim().length > 0 ? "c2b:confirmation" : "c2b:validation";
+}
+
 export { getCertificate } from "./certificates.js";
 export type { MetricsCollector, MpesaMetrics } from "./metrics.js";
 export {

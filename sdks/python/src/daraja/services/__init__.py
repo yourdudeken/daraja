@@ -1,4 +1,5 @@
 import base64
+import re
 import secrets
 import time
 import uuid
@@ -44,6 +45,8 @@ from daraja.models import (
     DynamicQRResponse,
     IMSIRequest,
     IMSIResponse,
+    IMSIV2Request,
+    IMSIV2Response,
     IoTActivationTrendsRequest,
     IoTAllMessagesRequest,
     IoTAllSIMsRequest,
@@ -96,7 +99,6 @@ from daraja.models import (
     TransactionStatusResponse,
     _parse_decimal,
     to_wire_dict,
-    validate_request,
 )
 from daraja.utils import (
     is_phone_number_valid,
@@ -314,6 +316,13 @@ class TransactionStatusService:
         return TransactionStatusResponse(**result)
 
 
+# Plain decimal grammar shared with the TypeScript parser: optional leading
+# minus, digits, optional fractional part. Exponent notation, surrounding
+# whitespace, and a leading plus are rejected so both SDKs accept the same
+# callback values (FR-06, AC-10).
+_BALANCE_DECIMAL = re.compile(r"-?\d+(?:\.\d+)?")
+
+
 class AccountBalanceService:
     def __init__(self, post: PostFn, config: MpesaConfig | None = None) -> None:
         self._post = post
@@ -348,14 +357,19 @@ class AccountBalanceService:
                     "Malformed account balance record "
                     f"{index}: expected 6 pipe-separated fields, got {len(parts)}"
                 )
+            amounts = parts[2:6]
+            if any(_BALANCE_DECIMAL.fullmatch(value) is None for value in amounts):
+                raise ValidationError(
+                    f"Malformed account balance record {index}: non-decimal amount"
+                )
             try:
                 info = AccountInfo(
                     accountName=parts[0],
                     currency=parts[1],
-                    availableBalance=_parse_decimal(parts[2]),
-                    unclearedFunds=_parse_decimal(parts[3]),
-                    reservedFunds=_parse_decimal(parts[4]),
-                    unmappedValue=_parse_decimal(parts[5]),
+                    availableBalance=_parse_decimal(amounts[0]),
+                    unclearedFunds=_parse_decimal(amounts[1]),
+                    reservedFunds=_parse_decimal(amounts[2]),
+                    unmappedValue=_parse_decimal(amounts[3]),
                 )
             except ValueError as exc:
                 raise ValidationError(
@@ -464,6 +478,16 @@ class IMSIService:
         result = self._post("IMSI", to_wire_dict(request))
         return IMSIResponse(**result)
 
+class IMSIV2Service:
+    def __init__(self, post: PostFn) -> None:
+        self._post = post
+
+    def query(self, request: IMSIV2Request | dict[str, Any]) -> IMSIV2Response:
+        if isinstance(request, dict):
+            request = IMSIV2Request(**request)
+        result = self._post("IMSI_V2", to_wire_dict(request))
+        return IMSIV2Response(**result)
+    
 
 class IoTSIMService:
     def __init__(self, post: PostFn) -> None:
@@ -738,9 +762,22 @@ class B2BExpressService:
 
     @staticmethod
     def parse_callback(payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValidationError("B2B Express callback payload must be a JSON object")
+        code = payload.get("resultCode")
+        if code is None or isinstance(code, (dict, list)):
+            raise ValidationError(
+                "B2B Express resultCode must be a scalar value"
+            )
+        # Normalize string and numeric zero to success; any other scalar is a
+        # failure. Non-scalar codes are rejected above (FR-15, AC-20).
+        if isinstance(code, (int, float)) and not isinstance(code, bool) and code == 0:
+            normalized = "0"
+        else:
+            normalized = str(code)
         return {
-            "success": payload.get("resultCode") == "0",
-            "resultCode": payload.get("resultCode"),
+            "success": normalized == "0",
+            "resultCode": normalized,
             "resultDescription": payload.get("resultDesc"),
             "requestId": payload.get("requestId"),
             "transactionId": payload.get("transactionId"),
@@ -1046,6 +1083,7 @@ __all__ = [
     "BusinessGoodsService",
     "QueryOrgInfoService",
     "IMSIService",
+    "IMSIV2Service",
     "IoTSIMService",
     "B2PochiService",
     "LipaNaBongaService",

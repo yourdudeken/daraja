@@ -6,6 +6,7 @@ import { B2PochiService } from "../../src/services/b2pochi.js";
 import { BillManagerService } from "../../src/services/bill-manager.js";
 import { DynamicQRService } from "../../src/services/dynamic-qr.js";
 import { IMSIService } from "../../src/services/imsi.js";
+import { IMSIV2Service } from "../../src/services/imsi-v2.js";
 import { MobileCenterService } from "../../src/services/mobile-center.js";
 import { MobileNumberValidationService } from "../../src/services/mobile-number-validation.js";
 import { PullTransactionsService } from "../../src/services/pull-transactions.js";
@@ -379,6 +380,20 @@ describe("IMSIService", () => {
     const request = { customerNumber: "254708374149" };
     await service.query(request as never);
     expect(client.post).toHaveBeenCalledWith("/endpoint/IMSI", request);
+  });
+});
+
+describe("IMSIV2Service", () => {
+  it("query posts to the distinct IMSI_V2 endpoint", async () => {
+    const client = createFakeClient();
+    const service = new IMSIV2Service(client);
+    const request = { customerNumber: "254708374149" };
+    await service.query(request);
+    expect(client.post).toHaveBeenCalledWith("/endpoint/IMSI_V2", request);
+    expect(client.post).not.toHaveBeenCalledWith(
+      "/endpoint/IMSI",
+      expect.anything(),
+    );
   });
 });
 

@@ -6,6 +6,7 @@ import type {
   AccountBalanceRequest,
   AccountBalanceResponse,
 } from "../../src/types/index.js";
+import { accountBalanceSixPart } from "../fixtures/canonical-payloads.js";
 
 function createFakeClient(): MpesaApiClient {
   const post = vi.fn().mockResolvedValue({
@@ -133,6 +134,35 @@ describe("AccountBalanceService", () => {
           "Working Account|KES|not-a-number|20.20|0.00|7.77",
         ),
       ).toThrow(/non-decimal/);
+    });
+
+    it("rejects a non-decimal sixth field", () => {
+      expect(() =>
+        AccountBalanceService.parseBalanceString(
+          "Working Account|KES|100.10|20.20|0.00|not-a-number",
+        ),
+      ).toThrow(/non-decimal/);
+    });
+
+    it.each(["1E3", " 1.00 ", "+1.00", "NaN", "Infinity"])(
+      "rejects the non-canonical decimal spelling %p",
+      (value) => {
+        // Both SDKs accept only plain decimal strings; exponent notation,
+        // surrounding whitespace, and a leading plus are not canonical.
+        expect(() =>
+          AccountBalanceService.parseBalanceString(
+            `Working Account|KES|100.10|20.20|0.00|${value}`,
+          ),
+        ).toThrow(/non-decimal/);
+      },
+    );
+
+    it("parses the canonical AC-10 six-part fixture", () => {
+      const result = AccountBalanceService.parseBalanceString(
+        accountBalanceSixPart.resultParameterValue,
+      );
+
+      expect(result.workingAccount).toMatchObject(accountBalanceSixPart.parsed);
     });
 
     it("rejects a malformed string", () => {

@@ -3,7 +3,8 @@ import type {
   WebhookEvent,
   WebhookVerificationContext,
 } from "../webhooks/index.js";
-import { WebhookVerificationError } from "../errors/index.js";
+import { ValidationError, WebhookVerificationError } from "../errors/index.js";
+import { classifyC2BCallback } from "../utils/index.js";
 import type { MpesaApiClient } from "../client/client.js";
 import { VERSION } from "../environment.js";
 
@@ -124,10 +125,16 @@ export function createExpressMiddleware(
           event = { type: "b2c:result", payload: body };
         }
       } else if (body.TransactionType) {
-        if (body.TransID) {
-          event = { type: "c2b:confirmation", payload: body };
-        } else {
-          event = { type: "c2b:validation", payload: body };
+        try {
+          // Classify by typed shape, not `TransID` presence: validation
+          // callbacks also carry a `TransID` (FR-08, AC-12).
+          event = { type: classifyC2BCallback(body), payload: body };
+        } catch (error) {
+          if (error instanceof ValidationError) {
+            res.status(400).json({ error: "Ambiguous C2B callback payload" });
+            return;
+          }
+          throw error;
         }
       } else {
         res.status(400).json({ error: "Unknown webhook event type" });

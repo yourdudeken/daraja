@@ -31,6 +31,7 @@ def make_config(**overrides) -> MpesaConfig:
         "passkey": "test-passkey",
         "initiator_name": "test-initiator",
         "security_credential": "test-cred",
+        "bill_manager_app_key": "test-bill-app-key",
     }
     defaults.update(overrides)
     return MpesaConfig(**defaults)
@@ -67,9 +68,10 @@ async def test_async_default_webhook_manager_is_fail_closed():
 async def capture_post(client: AsyncMpesa, monkeypatch: pytest.MonkeyPatch, response=None):
     captured: dict = {}
 
-    async def fake_post(endpoint_key, data):
+    async def fake_post(endpoint_key, data, headers=None):
         captured["endpoint_key"] = endpoint_key
         captured["data"] = data
+        captured["headers"] = headers
         return response or _BIZ_RESPONSE
 
     monkeypatch.setattr(client, "_post", fake_post)
@@ -396,6 +398,18 @@ async def test_async_imsi_query(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_async_imsi_v2_query_uses_distinct_endpoint(monkeypatch):
+    client = AsyncMpesa(make_config())
+    captured = await capture_post(client, monkeypatch, {
+        "hashedImsi": "SYNTHETIC_HASHED_IMSI_VALUE",
+    })
+    result = await client.imsi_v2_query({"customerNumber": "254708374149"})
+    assert result.hashedImsi == "SYNTHETIC_HASHED_IMSI_VALUE"
+    assert captured["endpoint_key"] == "IMSI_V2"
+    await client.close()
+
+
+@pytest.mark.anyio
 async def test_async_iot_manage(monkeypatch):
     client = AsyncMpesa(make_config())
     await capture_post(client, monkeypatch, {
@@ -465,7 +479,9 @@ async def test_async_pull_transactions_query(monkeypatch):
     client = AsyncMpesa(make_config())
     captured: dict = {}
 
-    async def fake_request(method, url, json_data=None, operation_name=None):
+    async def fake_request(
+        method, url, json_data=None, operation_name=None, headers=None
+    ):
         captured["method"] = method
         captured["url"] = url
         captured["data"] = json_data

@@ -495,6 +495,26 @@ export interface IMSIResponse {
   customerNumber: string;
 }
 
+/**
+ * Repository-derived IMSI V2 request (`/imsi-lookup/v1/checkATI`).
+ *
+ * Distinct from the V1 age/swap flow: the V2 operation is keyed by customer
+ * number only and returns a hashed IMSI.
+ */
+export interface IMSIV2Request {
+  customerNumber: string;
+}
+
+/**
+ * Repository-derived hashed-only IMSI V2 response.
+ *
+ * Intentionally narrow: it carries no V1 age, swap, or registration-date
+ * fields, so V1 and V2 surfaces cannot be confused.
+ */
+export interface IMSIV2Response {
+  hashedImsi: string;
+}
+
 // ============================================================
 // IoT SIM MANAGEMENT
 // ============================================================
@@ -959,7 +979,8 @@ export interface B2BExpressResponse {
 }
 
 export interface B2BExpressCallbackPayload {
-  resultCode: string;
+  /** Scalar result code. String and numeric zero are both treated as success. */
+  resultCode: string | number | boolean;
   resultDesc: string;
   amount: string;
   requestId: string;

@@ -11,6 +11,7 @@ import {
   BusinessGoodsService,
   QueryOrgInfoService,
   IMSIService,
+  IMSIV2Service,
   IoTSIMService,
   B2PochiService,
   LipaNaBongaService,
@@ -40,6 +41,7 @@ export class Mpesa {
   public readonly businessGoods: BusinessGoodsService;
   public readonly queryOrgInfo: QueryOrgInfoService;
   public readonly imsi: IMSIService;
+  public readonly imsiV2: IMSIV2Service;
   public readonly iot: IoTSIMService;
   public readonly b2Pochi: B2PochiService;
   public readonly lipaNaBonga: LipaNaBongaService;
@@ -69,6 +71,7 @@ export class Mpesa {
     this.businessGoods = new BusinessGoodsService(this.client);
     this.queryOrgInfo = new QueryOrgInfoService(this.client);
     this.imsi = new IMSIService(this.client);
+    this.imsiV2 = new IMSIV2Service(this.client);
     this.iot = new IoTSIMService(this.client);
     this.b2Pochi = new B2PochiService(this.client);
     this.lipaNaBonga = new LipaNaBongaService(this.client);

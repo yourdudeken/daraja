@@ -45,6 +45,8 @@ from daraja.models import (
     DynamicQRResponse,
     IMSIRequest,
     IMSIResponse,
+    IMSIV2Request,
+    IMSIV2Response,
     IoTSIMRequest,
     IoTSIMResponse,
     LipaNaBongaCalculateRequest,
@@ -830,6 +832,14 @@ class AsyncMpesa:
             request = IMSIRequest(**request)
         result = await self._post("IMSI", to_wire_dict(request))
         return IMSIResponse(**result)
+
+    async def imsi_v2_query(
+        self, request: IMSIV2Request | dict[str, Any]
+    ) -> IMSIV2Response:
+        if isinstance(request, dict):
+            request = IMSIV2Request(**request)
+        result = await self._post("IMSI_V2", to_wire_dict(request))
+        return IMSIV2Response(**result)
 
     async def iot_manage(self, request: IoTSIMRequest | dict[str, Any]) -> IoTSIMResponse:
         if isinstance(request, dict):

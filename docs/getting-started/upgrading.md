@@ -21,6 +21,7 @@ the changes below.
 | B2C `OriginatorConversationID` | optional and auto-generated when omitted | required merchant-generated field; missing or blank fails before HTTP and the supplied value is serialized verbatim | all B2C callers, including MCP `b2c_payment` |
 | STK `Password`/`Timestamp` | could be absent when no passkey was configured | fail before HTTP unless a passkey is configured or both explicit values are supplied; generated and explicit values are validated | STK Push/Query callers and TypeScript CLI users |
 | Transaction Status identifiers | either identifier optional; both accepted; MCP sent empty strings | exactly one of `TransactionID` or `OriginalConversationID` required; neither, both, or blank-only fails before HTTP and only the chosen identifier is serialized | Python/TypeScript Transaction Status callers and MCP `transaction_status` |
+| Account-balance record | first five fields parsed; sixth dropped; earlier guidance used inferred `currentBalance`/`unclearFunds` names; short records could parse partially | sixth field exposed as opaque `unmappedValue`; documented `availableBalance`/`unclearedFunds`/`reservedFunds`; non-six-part or non-decimal records raise a typed validation error | code reading account-balance fields, tolerating short records, or using the inferred names |
 
 The money change covers the STK callback `amount`, `AccountInfo` balances,
 transaction-status amounts, and the callbacks they are parsed into — see

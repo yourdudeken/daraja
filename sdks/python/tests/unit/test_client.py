@@ -46,6 +46,7 @@ def make_client(**overrides) -> Mpesa:
         "passkey": "test-passkey",
         "initiator_name": "test-initiator",
         "security_credential": "test-cred",
+        "bill_manager_app_key": "test-bill-app-key",
         "retry_config": {"max_retries": 1},
     }
     config.update(overrides)
@@ -594,6 +595,18 @@ class TestWrapperMethods:
         result = client.imsi_query({"customerNumber": "254708374149"})
         assert result.imsi == "639002000000000"
 
+    def test_imsi_v2_query_uses_distinct_endpoint(self, client, monkeypatch):
+        calls = []
+
+        def fake_post(key, data):
+            calls.append(key)
+            return {"hashedImsi": "SYNTHETIC_HASHED_IMSI_VALUE"}
+
+        monkeypatch.setattr(client, "_post", fake_post)
+        result = client.imsi_v2_query({"customerNumber": "254708374149"})
+        assert result.hashedImsi == "SYNTHETIC_HASHED_IMSI_VALUE"
+        assert calls == ["IMSI_V2"]
+
     def test_iot_manage(self, client, monkeypatch):
         monkeypatch.setattr(client, "_post", lambda k, d: {
             "ResponseCode": "0", "ResponseDescription": "ok",
@@ -667,7 +680,9 @@ class TestWrapperMethods:
         assert result.responseCode == "0"
 
     def test_bill_manager(self, client, monkeypatch):
-        monkeypatch.setattr(client, "_post", lambda k, d: {"resmsg": "ok", "rescode": "0"})
+        monkeypatch.setattr(
+            client, "_post", lambda k, d, headers=None: {"resmsg": "ok", "rescode": "0"}
+        )
         result = client.bill_manager({"shortcode": "600984"})
         assert result.rescode == "0"
 
