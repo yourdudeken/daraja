@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from daraja.models import (
     AccountBalanceResponse,
+    AccountBalanceResult,
     AgeOnNetworkResponse,
     B2BExpressResponse,
     B2CAccountTopUpResponse,
@@ -119,7 +120,7 @@ class AsyncAccountBalanceService(_AsyncService):
         return await self._client.account_balance(request)
 
     @staticmethod
-    def parse_balance_string(value: str) -> list[dict[str, Any]]:
+    def parse_balance_string(value: str) -> AccountBalanceResult:
         return AccountBalanceService.parse_balance_string(value)
 
     @staticmethod
@@ -159,7 +160,9 @@ class AsyncIoTSIMService(_AsyncService):
     async def manage(self, request: Any) -> IoTSIMResponse:
         return await self._client.iot_manage(request)
 
-    async def _post(self, endpoint_key: str, request: Any, model: type) -> Any:
+    async def _post(
+        self, endpoint_key: str, request: Any, model: type
+    ) -> dict[str, Any]:
         if isinstance(request, dict):
             request = model(**request)
         return await self._client._post(endpoint_key, to_wire_dict(request))
