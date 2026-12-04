@@ -3,8 +3,8 @@ from typing import TYPE_CHECKING, Any
 
 from daraja.exceptions import ValidationError, WebhookVerificationError
 from daraja.middleware.django import create_django_health_view, create_django_view
-from daraja.models import classify_c2b_payload
 from daraja.middleware.flask import create_flask_blueprint
+from daraja.models import classify_c2b_payload
 from daraja.webhooks import WebhookManager, WebhookVerificationContext
 
 if TYPE_CHECKING:
@@ -121,7 +121,9 @@ def create_fastapi_router(
             try:
                 kind = classify_c2b_payload(body)
             except ValidationError as exc:
-                raise HTTPException(status_code=400, detail="Ambiguous C2B callback payload") from exc
+                raise HTTPException(
+                    status_code=400, detail="Ambiguous C2B callback payload"
+                ) from exc
             webhook_manager.dispatch_verified_event(kind, body)
         else:
             raise HTTPException(status_code=400, detail="Unknown webhook event type")

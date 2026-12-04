@@ -97,6 +97,21 @@ class WebhookVerificationError(MpesaError):
         super().__init__(message, **kwargs)
 
 
+class CircuitBreakerOpenError(MpesaError):
+    """Raised when the circuit breaker is open and fails fast.
+
+    Subclasses :class:`MpesaError` so callers can catch every SDK failure with a
+    single ``except MpesaError`` handler (FR-19, AC-24).
+    """
+
+    def __init__(
+        self,
+        message: str = "Circuit breaker is open.",
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(message, **kwargs)
+
+
 def is_mpesa_error(err: Any) -> bool:
     """Whether ``err`` is, or wraps, an M-Pesa SDK error.
 
@@ -127,5 +142,6 @@ __all__ = [
     "RateLimitError",
     "MpesaAPIError",
     "WebhookVerificationError",
+    "CircuitBreakerOpenError",
     "is_mpesa_error",
 ]

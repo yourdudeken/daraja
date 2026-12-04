@@ -88,8 +88,8 @@ from daraja.models import (
     TransactionStatusResponse,
     _get_logger,
     to_wire_dict,
-    validate_request,
 )
+from daraja.services import bill_manager_headers, validate_b2c_request
 from daraja.utils import (
     calculate_backoff,
     create_tracer,
@@ -133,7 +133,6 @@ from daraja.utils.token_cache import (
 )
 from daraja.utils.tracing import Tracer as Tracer
 from daraja.webhooks import WebhookManager
-from daraja.services import bill_manager_headers, validate_b2c_request
 
 if TYPE_CHECKING:
     from daraja.services import (

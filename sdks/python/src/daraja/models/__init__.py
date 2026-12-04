@@ -3,7 +3,6 @@ import logging
 from decimal import Decimal
 from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 
-from daraja.exceptions import ValidationError
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -12,6 +11,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+from daraja.exceptions import ValidationError
 
 
 @runtime_checkable
@@ -45,7 +46,9 @@ def _parse_decimal(value: Any) -> Decimal:
 RequestModel = TypeVar("RequestModel", bound=BaseModel)
 
 
-def validate_request(model: type[RequestModel], request: RequestModel | dict[str, Any]) -> RequestModel:
+def validate_request(
+    model: type[RequestModel], request: RequestModel | dict[str, Any]
+) -> RequestModel:
     """Validate a dict or caller-held model at one SDK boundary.
 
     Re-serializing a model instance before validation catches post-construction

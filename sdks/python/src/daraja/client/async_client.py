@@ -84,7 +84,6 @@ from daraja.models import (
     TransactionStatusResponse,
     _get_logger,
     to_wire_dict,
-    validate_request,
 )
 from daraja.services import (
     _validate_phone,
@@ -95,6 +94,8 @@ from daraja.services import (
 from daraja.utils import (
     calculate_backoff,
     create_tracer,
+    generate_security_credential,
+    get_cert_path,
     resolve_stk_auth_values,
     scrub_secrets,
     with_span,
@@ -125,6 +126,11 @@ from daraja.utils.token_cache import (
 from daraja.webhooks import WebhookManager
 
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+
+#: Upper bound (seconds) for one offloaded shared-cache operation. A blocking
+#: cache must never hold the event loop past this; on timeout the manager
+#: degrades to a normal OAuth fetch (FR-24, AC-29).
+_ASYNC_CACHE_TIMEOUT_SEC = 2.0
 
 
 def _generate_request_id() -> str:
@@ -244,7 +250,7 @@ class _AsyncTokenManager:
                 cache_key = build_token_cache_key(
                     self._config.consumer_key, self._config.environment
                 )
-                entry = read_shared_entry(self._shared_cache, cache_key)
+                entry = await self._read_shared(cache_key)
                 # A shared entry reports when it expires, so a nearly-spent token
                 # is refetched instead of being served for another assumed 5 min.
                 if entry is not None and time.time() < entry[1]:
@@ -279,24 +285,73 @@ class _AsyncTokenManager:
                 cache_key = build_token_cache_key(
                     self._config.consumer_key, self._config.environment
                 )
-                self._shared_cache.set(cache_key, self._token, token_data.expires_in - 60)
+                await self._write_shared(
+                    cache_key, self._token, token_data.expires_in - 60
+                )
 
             self._logger.debug("Access token acquired", extra={"expires_in": token_data.expires_in})
             return self._token
 
-    def invalidate(self) -> None:
-        # Cannot take the async lock from a sync method; the generation bump is
-        # what stops an in-flight fetch from installing a superseded token.
+    async def _read_shared(self, cache_key: str) -> tuple[str, float] | None:
+        """Read a shared entry off the event loop with a bounded timeout.
+
+        Failure policy (FR-24, AC-29): any cache error or timeout is treated as a
+        miss and degrades to a normal OAuth fetch with a warning. The warning
+        carries only the exception type — never the token, credentials, or URL.
+        """
+        cache = self._shared_cache
+        if cache is None:
+            return None
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(read_shared_entry, cache, cache_key),
+                timeout=_ASYNC_CACHE_TIMEOUT_SEC,
+            )
+        except Exception as exc:  # noqa: BLE001 - cache failures must degrade
+            self._logger.warning(
+                "Shared token cache read failed; falling back to OAuth fetch",
+                extra={"error_type": type(exc).__name__},
+            )
+            return None
+
+    async def _write_shared(self, cache_key: str, token: str, ttl_sec: int) -> None:
+        """Write a shared entry off the event loop with a bounded timeout."""
+        cache = self._shared_cache
+        if cache is None:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(cache.set, cache_key, token, ttl_sec),
+                timeout=_ASYNC_CACHE_TIMEOUT_SEC,
+            )
+        except Exception as exc:  # noqa: BLE001 - cache failures must not fail a call
+            self._logger.warning(
+                "Shared token cache write failed; continuing without cache",
+                extra={"error_type": type(exc).__name__},
+            )
+
+    async def invalidate(self) -> None:
+        # The generation bump is what stops an in-flight fetch from installing a
+        # superseded token; clearing the local copy is immediate.
         self._generation += 1
         self._token = None
         self._expires_at = 0.0
         # Drop the shared copy too: otherwise the next get_token() would read the
-        # token this call just discarded straight back out of the cache.
+        # token this call just discarded straight back out of the cache. The
+        # purge is offloaded and bounded so a slow cache cannot block the loop.
         if self._shared_cache is not None:
-            purge_shared_entry(
-                self._shared_cache,
-                build_token_cache_key(self._config.consumer_key, self._config.environment),
+            cache_key = build_token_cache_key(
+                self._config.consumer_key, self._config.environment
             )
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(
+                        purge_shared_entry, self._shared_cache, cache_key
+                    ),
+                    timeout=_ASYNC_CACHE_TIMEOUT_SEC,
+                )
+            except Exception:  # noqa: BLE001 - purge is best effort
+                pass
         self._logger.warning("Access token invalidated")
 
 
@@ -304,6 +359,12 @@ class AsyncMpesa:
     def __init__(self, config: MpesaConfig | dict[str, Any]) -> None:
         if isinstance(config, dict):
             config = MpesaConfig(**config)
+
+        if not config.security_credential and config.initiator_password:
+            cert_path = get_cert_path(config.environment)
+            config.security_credential = generate_security_credential(
+                config.initiator_password, cert_path
+            )
 
         self._config = config
         self._logger = _get_logger(config.logger)
@@ -498,7 +559,7 @@ class AsyncMpesa:
             )
 
             if response.status_code == 401:
-                self._token_manager.invalidate()
+                await self._token_manager.invalidate()
                 raise AuthenticationError(
                     "Authentication failed.",
                     status_code=401,
@@ -678,6 +739,162 @@ class AsyncMpesa:
         """Shared callback manager configured from ``MpesaConfig``."""
         return self._webhooks
 
+    @property
+    def stk_push_service(self) -> Any:
+        from daraja.services.async_services import AsyncSTKPushService
+
+        return AsyncSTKPushService(self)
+
+    @property
+    def c2b_service(self) -> Any:
+        from daraja.services.async_services import AsyncC2BService
+
+        return AsyncC2BService(self)
+
+    @property
+    def b2c_service(self) -> Any:
+        from daraja.services.async_services import AsyncB2CService
+
+        return AsyncB2CService(self)
+
+    @property
+    def b2b_service(self) -> Any:
+        from daraja.services.async_services import AsyncB2BService
+
+        return AsyncB2BService(self)
+
+    @property
+    def reversal_service(self) -> Any:
+        from daraja.services.async_services import AsyncReversalService
+
+        return AsyncReversalService(self)
+
+    @property
+    def transaction_status_service(self) -> Any:
+        from daraja.services.async_services import AsyncTransactionStatusService
+
+        return AsyncTransactionStatusService(self)
+
+    @property
+    def account_balance_service(self) -> Any:
+        from daraja.services.async_services import AsyncAccountBalanceService
+
+        return AsyncAccountBalanceService(self)
+
+    @property
+    def dynamic_qr_service(self) -> Any:
+        from daraja.services.async_services import AsyncDynamicQRService
+
+        return AsyncDynamicQRService(self)
+
+    @property
+    def business_goods_service(self) -> Any:
+        from daraja.services.async_services import AsyncBusinessGoodsService
+
+        return AsyncBusinessGoodsService(self)
+
+    @property
+    def query_org_info_service(self) -> Any:
+        from daraja.services.async_services import AsyncQueryOrgInfoService
+
+        return AsyncQueryOrgInfoService(self)
+
+    @property
+    def imsi_service(self) -> Any:
+        from daraja.services.async_services import AsyncIMSIService
+
+        return AsyncIMSIService(self)
+
+    @property
+    def imsi_v2_service(self) -> Any:
+        from daraja.services.async_services import AsyncIMSIV2Service
+
+        return AsyncIMSIV2Service(self)
+
+    @property
+    def iot_service(self) -> Any:
+        from daraja.services.async_services import AsyncIoTSIMService
+
+        return AsyncIoTSIMService(self)
+
+    @property
+    def b2pochi_service(self) -> Any:
+        from daraja.services.async_services import AsyncB2PochiService
+
+        return AsyncB2PochiService(self)
+
+    @property
+    def lipa_na_bonga_service(self) -> Any:
+        from daraja.services.async_services import AsyncLipaNaBongaService
+
+        return AsyncLipaNaBongaService(self)
+
+    @property
+    def pull_transactions_service(self) -> Any:
+        from daraja.services.async_services import AsyncPullTransactionsService
+
+        return AsyncPullTransactionsService(self)
+
+    @property
+    def swap_service(self) -> Any:
+        from daraja.services.async_services import AsyncSwapService
+
+        return AsyncSwapService(self)
+
+    @property
+    def bill_manager_service(self) -> Any:
+        from daraja.services.async_services import AsyncBillManagerService
+
+        return AsyncBillManagerService(self)
+
+    @property
+    def b2b_express_service(self) -> Any:
+        from daraja.services.async_services import AsyncB2BExpressService
+
+        return AsyncB2BExpressService(self)
+
+    @property
+    def ratiba_service(self) -> Any:
+        from daraja.services.async_services import AsyncRatibaService
+
+        return AsyncRatibaService(self)
+
+    @property
+    def tax_remittance_service(self) -> Any:
+        from daraja.services.async_services import AsyncTaxRemittanceService
+
+        return AsyncTaxRemittanceService(self)
+
+    @property
+    def mobile_center_service(self) -> Any:
+        from daraja.services.async_services import AsyncMobileCenterService
+
+        return AsyncMobileCenterService(self)
+
+    @property
+    def age_on_network_service(self) -> Any:
+        from daraja.services.async_services import AsyncAgeOnNetworkService
+
+        return AsyncAgeOnNetworkService(self)
+
+    @property
+    def mobile_number_validation_service(self) -> Any:
+        from daraja.services.async_services import AsyncMobileNumberValidationService
+
+        return AsyncMobileNumberValidationService(self)
+
+    @property
+    def b2c_hakikisha_service(self) -> Any:
+        from daraja.services.async_services import AsyncB2CHakikishaService
+
+        return AsyncB2CHakikishaService(self)
+
+    @property
+    def b2c_account_top_up_service(self) -> Any:
+        from daraja.services.async_services import AsyncB2BService
+
+        return AsyncB2BService(self)
+
     async def stk_push(self, request: STKPushRequest | dict[str, Any]) -> STKPushResponse:
         if isinstance(request, dict):
             request = STKPushRequest(**request)
@@ -849,7 +1066,14 @@ class AsyncMpesa:
 
     async def b2pochi(self, request: B2PochiRequest | dict[str, Any]) -> B2PochiResponse:
         if isinstance(request, dict):
+            request.setdefault("SecurityCredential", self._config.security_credential)
+            request.setdefault("InitiatorName", self._config.initiator_name)
             request = B2PochiRequest(**request)
+        else:
+            if not request.SecurityCredential and self._config.security_credential:
+                request.SecurityCredential = self._config.security_credential
+            if not request.InitiatorName and self._config.initiator_name:
+                request.InitiatorName = self._config.initiator_name
         result = await self._post("B2POCHI", to_wire_dict(request))
         return B2PochiResponse(**result)
 
@@ -912,7 +1136,14 @@ class AsyncMpesa:
         self, request: TaxRemittanceRequest | dict[str, Any]
     ) -> TaxRemittanceResponse:
         if isinstance(request, dict):
+            request.setdefault("SecurityCredential", self._config.security_credential)
+            request.setdefault("Initiator", self._config.initiator_name)
             request = TaxRemittanceRequest(**request)
+        else:
+            if not request.SecurityCredential and self._config.security_credential:
+                request.SecurityCredential = self._config.security_credential
+            if not request.Initiator and self._config.initiator_name:
+                request.Initiator = self._config.initiator_name
         result = await self._post("TAX_REMITTANCE", to_wire_dict(request))
         return TaxRemittanceResponse(**result)
 
@@ -991,7 +1222,7 @@ class AsyncMpesa:
     async def rotate_credentials(self, consumer_key: str, consumer_secret: str) -> None:
         self._config.consumer_key = consumer_key
         self._config.consumer_secret = consumer_secret
-        self._token_manager.invalidate()
+        await self._token_manager.invalidate()
         self._logger.info("Credentials rotated")
 
     async def get_access_token(self) -> str:

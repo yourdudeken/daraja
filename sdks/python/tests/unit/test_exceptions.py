@@ -4,11 +4,37 @@
 from daraja.exceptions import (
     APIConnectionError,
     AuthenticationError,
+    CircuitBreakerOpenError,
     MpesaError,
     RateLimitError,
     TimeoutError,
     is_mpesa_error,
 )
+
+
+class TestCircuitBreakerOpenError:
+    """AC-24: the breaker error is part of the public error hierarchy."""
+
+    def test_subclasses_mpesa_error(self):
+        err = CircuitBreakerOpenError("Circuit breaker is open")
+        assert isinstance(err, MpesaError)
+        assert is_mpesa_error(err) is True
+
+    def test_generic_mpesa_handler_catches_it(self):
+        caught = None
+        try:
+            raise CircuitBreakerOpenError("Circuit breaker is open")
+        except MpesaError as err:
+            caught = err
+        assert isinstance(caught, CircuitBreakerOpenError)
+
+    def test_importable_from_root_and_utils(self):
+        import daraja
+        from daraja.utils.circuit_breaker import CircuitBreakerOpenError as FromUtils
+
+        assert daraja.CircuitBreakerOpenError is CircuitBreakerOpenError
+        assert FromUtils is CircuitBreakerOpenError
+        assert "CircuitBreakerOpenError" in daraja.__all__
 
 
 class TestIsMpesaError:

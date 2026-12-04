@@ -2,6 +2,7 @@ from daraja.client import AsyncMpesa, Mpesa
 from daraja.exceptions import (
     APIConnectionError,
     AuthenticationError,
+    CircuitBreakerOpenError,
     MpesaAPIError,
     MpesaError,
     RateLimitError,
@@ -285,6 +286,7 @@ __all__ = [
     "RateLimitError",
     "MpesaAPIError",
     "WebhookVerificationError",
+    "CircuitBreakerOpenError",
     "is_mpesa_error",
     "WebhookManager",
     "C2BHakikishaHandler",

@@ -52,7 +52,8 @@ class TestB2BExpressParseCallback:
         result = B2BExpressService.parse_callback({"resultCode": code})
 
         assert result["success"] is expected_success
-        assert result["resultCode"] == ("0" if isinstance(code, (int, float)) and code == 0 and not isinstance(code, bool) else str(code))
+        is_zero_number = isinstance(code, (int, float)) and code == 0 and not isinstance(code, bool)
+        assert result["resultCode"] == ("0" if is_zero_number else str(code))
 
     @pytest.mark.parametrize("code", [None, [], {}, ["0"], {"value": "0"}])
     def test_rejects_non_scalar_result_codes(self, code):
