@@ -156,27 +156,34 @@ def _b2c_body():
 
 
 def _c2b_confirmation_body():
+    # Typed C2B shape: amounts/codes are strings and confirmation callbacks
+    # carry a non-blank OrgAccountBalance (FR-08, AC-12).
     return {
         "TransactionType": "Pay Bill",
         "TransID": "RKTQDM7W6S",
         "TransTime": "20191122063845",
-        "TransAmount": 100,
-        "BusinessShortCode": 600984,
+        "TransAmount": "100.00",
+        "BusinessShortCode": "600984",
         "BillRefNumber": "ref",
-        "MSISDN": 254708374149,
+        "MSISDN": "254708374149",
         "FirstName": "John",
+        "OrgAccountBalance": "100.00",
     }
 
 
 def _c2b_validation_body():
+    # Validation callbacks carry a blank OrgAccountBalance, which distinguishes
+    # them from confirmations without relying on TransID presence.
     return {
         "TransactionType": "Pay Bill",
         "TransID": "",
         "TransTime": "20191122063845",
-        "TransAmount": 100,
-        "BusinessShortCode": 600984,
+        "TransAmount": "100.00",
+        "BusinessShortCode": "600984",
         "BillRefNumber": "ref",
-        "MSISDN": 254708374149,
+        "MSISDN": "254708374149",
+        "FirstName": "John",
+        "OrgAccountBalance": "",
     }
 
 
