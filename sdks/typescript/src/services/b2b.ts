@@ -1,4 +1,5 @@
 import { MpesaApiClient } from "../client/client.js";
+import { asCallbackObject, assertResponseContract } from "../utils/index.js";
 import type { B2CAccountTopUpRequest, B2CAccountTopUpResponse, MpesaResult } from "../types/index.js";
 
 export class B2BService {
@@ -24,7 +25,16 @@ export class B2BService {
     resultDescription: string;
     details?: Record<string, string | number>;
   } {
-    const result = payload.Result;
+    const body = asCallbackObject(payload, "B2B callback payload");
+    const result = asCallbackObject(
+      body.Result,
+      "B2B callback Result",
+    ) as unknown as MpesaResult["Result"];
+    assertResponseContract(
+      result as unknown as Record<string, unknown>,
+      "B2B callback Result",
+      ["ResultType", "ResultCode", "ResultDesc", "OriginatorConversationID", "ConversationID", "TransactionID"],
+    );
     const details: Record<string, string | number> = {};
 
     if (result.ResultParameters?.ResultParameter) {

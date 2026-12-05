@@ -1,16 +1,21 @@
 """Tests for the async Mpesa client: wrapper methods, token manager, and lifecycle."""
 
 import asyncio
+import time
 
 import httpx
 import pytest
 import respx
+from pydantic import ValidationError as PydanticValidationError
 
+import daraja.client.async_client as async_module
 from daraja.client.async_client import AsyncMpesa
 from daraja.models import (
     B2CRequest,
+    B2PochiRequest,
     BusinessPayBillRequest,
     MpesaConfig,
+    TaxRemittanceRequest,
 )
 from daraja.utils.token_cache import InMemorySharedTokenCache
 
@@ -30,17 +35,47 @@ def make_config(**overrides) -> MpesaConfig:
         "passkey": "test-passkey",
         "initiator_name": "test-initiator",
         "security_credential": "test-cred",
+        "bill_manager_app_key": "test-bill-app-key",
     }
     defaults.update(overrides)
     return MpesaConfig(**defaults)
 
 
+@pytest.mark.anyio
+async def test_async_webhook_policy_is_wired_from_config():
+    client = AsyncMpesa(
+        make_config(
+            verify_webhook_signature=True,
+            webhook_secret="synthetic-policy-secret",
+            webhook_header="x-internal-callback-check",
+            webhook_algorithm="hmac-sha256",
+        )
+    )
+    try:
+        assert client.webhooks.verification_enabled is True
+        assert client.webhooks.has_complete_policy is True
+        assert client.webhooks.check_value_header == "x-internal-callback-check"
+    finally:
+        await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_default_webhook_manager_is_fail_closed():
+    client = AsyncMpesa(make_config())
+    try:
+        assert client.webhooks.verification_enabled is True
+        assert client.webhooks.has_complete_policy is False
+    finally:
+        await client.close()
+
+
 async def capture_post(client: AsyncMpesa, monkeypatch: pytest.MonkeyPatch, response=None):
     captured: dict = {}
 
-    async def fake_post(endpoint_key, data):
+    async def fake_post(endpoint_key, data, headers=None):
         captured["endpoint_key"] = endpoint_key
         captured["data"] = data
+        captured["headers"] = headers
         return response or _BIZ_RESPONSE
 
     monkeypatch.setattr(client, "_post", fake_post)
@@ -195,6 +230,65 @@ async def test_async_b2c(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_async_b2c_rejects_missing_originator_before_post(monkeypatch):
+    client = AsyncMpesa(make_config())
+    calls: list[tuple[str, dict]] = []
+
+    async def fail_if_called(endpoint_key, data):
+        calls.append((endpoint_key, data))
+        return _BIZ_RESPONSE
+
+    monkeypatch.setattr(client, "_post", fail_if_called)
+    with pytest.raises(PydanticValidationError):
+        await client.b2c({
+            "CommandID": "SalaryPayment", "Amount": 100,
+            "PartyA": 600984, "PartyB": 254708374149,
+            "Remarks": "salary", "QueueTimeOutURL": "https://e.com/to", "ResultURL": "https://e.com/r",
+        })
+    assert calls == []
+    await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_b2c_rejects_blank_originator_before_post(monkeypatch):
+    client = AsyncMpesa(make_config())
+    calls: list[tuple[str, dict]] = []
+
+    async def fail_if_called(endpoint_key, data):
+        calls.append((endpoint_key, data))
+        return _BIZ_RESPONSE
+
+    monkeypatch.setattr(client, "_post", fail_if_called)
+    with pytest.raises(PydanticValidationError):
+        await client.b2c({
+            "OriginatorConversationID": "   ",
+            "CommandID": "SalaryPayment", "Amount": 100,
+            "PartyA": 600984, "PartyB": 254708374149,
+            "Remarks": "salary", "QueueTimeOutURL": "https://e.com/to", "ResultURL": "https://e.com/r",
+        })
+    assert calls == []
+    await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_b2c_serializes_originator_once(monkeypatch):
+    client = AsyncMpesa(make_config())
+    captured = await capture_post(client, monkeypatch)
+    await client.b2c({
+        "OriginatorConversationID": " merchant-generated-id ",
+        "CommandID": "SalaryPayment", "Amount": 100,
+        "PartyA": 600984, "PartyB": 254708374149,
+        "Remarks": "salary", "QueueTimeOutURL": " https://e.com/to ", "ResultURL": "https://e.com/r",
+    })
+    data = captured["data"]
+    assert data["OriginatorConversationID"] == " merchant-generated-id "
+    assert list(data.values()).count(" merchant-generated-id ") == 1
+    assert data["QueueTimeOutURL"] == " https://e.com/to "
+    assert "QueueTimeoutURL" not in data
+    await client.close()
+
+
+@pytest.mark.anyio
 async def test_async_b2c_injects_credentials_from_dict(monkeypatch):
     client = AsyncMpesa(make_config())
     captured = await capture_post(client, monkeypatch)
@@ -308,6 +402,18 @@ async def test_async_imsi_query(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_async_imsi_v2_query_uses_distinct_endpoint(monkeypatch):
+    client = AsyncMpesa(make_config())
+    captured = await capture_post(client, monkeypatch, {
+        "hashedImsi": "SYNTHETIC_HASHED_IMSI_VALUE",
+    })
+    result = await client.imsi_v2_query({"customerNumber": "254708374149"})
+    assert result.hashedImsi == "SYNTHETIC_HASHED_IMSI_VALUE"
+    assert captured["endpoint_key"] == "IMSI_V2"
+    await client.close()
+
+
+@pytest.mark.anyio
 async def test_async_iot_manage(monkeypatch):
     client = AsyncMpesa(make_config())
     await capture_post(client, monkeypatch, {
@@ -377,7 +483,9 @@ async def test_async_pull_transactions_query(monkeypatch):
     client = AsyncMpesa(make_config())
     captured: dict = {}
 
-    async def fake_request(method, url, json_data=None, operation_name=None):
+    async def fake_request(
+        method, url, json_data=None, operation_name=None, headers=None
+    ):
         captured["method"] = method
         captured["url"] = url
         captured["data"] = json_data
@@ -555,7 +663,7 @@ async def test_async_token_manager_shared_cache():
     try:
         token = await client._token_manager.get_token()
         assert token == "cached-token"
-        client._token_manager.invalidate()
+        await client._token_manager.invalidate()
         assert client._token_manager._token is None
     finally:
         await client.close()
@@ -566,11 +674,14 @@ async def test_async_token_manager_shared_cache():
 async def test_async_shared_cache_hit_respects_entry_expiry():
     """A hit carries its own remaining lifetime, not an assumed 5 minutes."""
     cache = InMemorySharedTokenCache()
-    cache.set("mpesa:token:sandbox:test-key", "cached-token", 0.05)
+    cache.set("mpesa:token:sandbox:test-key", "cached-token", 30)
     client = AsyncMpesa(make_config(shared_token_cache=cache))
     try:
         assert await client._token_manager.get_token() == "cached-token"
-        await asyncio.sleep(0.1)
+        # Expire both copies deterministically instead of racing a
+        # sub-second TTL against client construction time.
+        client._token_manager._expires_at = 0.0
+        cache.set("mpesa:token:sandbox:test-key", "cached-token", -1)
         with respx.mock:
             respx.get(
                 "https://sandbox.safaricom.co.ke/oauth/v1/generate",
@@ -603,7 +714,7 @@ async def test_async_invalidate_purges_shared_cache():
     client = AsyncMpesa(make_config(shared_token_cache=cache))
     try:
         assert await client._token_manager.get_token() == "cached-token"
-        client._token_manager.invalidate()
+        await client._token_manager.invalidate()
         # The discarded token must not come back out of the shared cache.
         assert cache.get("mpesa:token:sandbox:test-key") is None
         with respx.mock:
@@ -675,7 +786,7 @@ async def test_async_invalidate_discards_a_token_fetched_before_it():
             # The fetch signals from inside the lock, so by the time we
             # invalidate it has already captured its generation.
             await started.wait()
-            client._token_manager.invalidate()
+            await client._token_manager.invalidate()
 
             # The in-flight caller still receives the token it fetched...
             assert await task == "token-1"
@@ -686,3 +797,230 @@ async def test_async_invalidate_discards_a_token_fetched_before_it():
             await client.close()
 
         assert calls["count"] == 2
+
+
+# --- C6.1 async credential derivation, money fields, accessors, cache policy ---
+
+
+@pytest.mark.anyio
+async def test_async_derives_security_credential_from_initiator_password(monkeypatch):
+    """Async mirrors the sync derivation instead of leaving the credential empty."""
+    calls: dict[str, str] = {}
+
+    def fake_get_cert_path(environment: str) -> str:
+        calls["environment"] = environment
+        return "cert-path.cer"
+
+    def fake_generate(password: str, cert_path: str) -> str:
+        calls["password"] = password
+        calls["cert_path"] = cert_path
+        return "derived-credential"
+
+    monkeypatch.setattr(async_module, "get_cert_path", fake_get_cert_path)
+    monkeypatch.setattr(async_module, "generate_security_credential", fake_generate)
+
+    client = AsyncMpesa(make_config(initiator_password="s3cret", security_credential=None))
+    try:
+        assert client._config.security_credential == "derived-credential"
+        assert calls == {
+            "environment": "sandbox",
+            "password": "s3cret",
+            "cert_path": "cert-path.cer",
+        }
+    finally:
+        await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_keeps_explicit_security_credential(monkeypatch):
+    """An explicit credential is never re-derived from the password."""
+
+    def fail(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("derivation must be skipped when a credential is set")
+
+    monkeypatch.setattr(async_module, "generate_security_credential", fail)
+
+    client = AsyncMpesa(make_config(initiator_password="s3cret"))
+    try:
+        assert client._config.security_credential == "test-cred"
+    finally:
+        await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_b2pochi_injects_configured_credentials(monkeypatch):
+    client = AsyncMpesa(make_config())
+    captured = await capture_post(client, monkeypatch)
+
+    await client.b2pochi({
+        "CommandID": "BusinessPayToPochi",
+        "Amount": 100,
+        "PartyA": 600984,
+        "PartyB": 254708374149,
+        "Remarks": "p",
+        "QueueTimeOutURL": "https://e.com/to",
+        "ResultURL": "https://e.com/r",
+    })
+
+    assert captured["data"]["SecurityCredential"] == "test-cred"
+    assert captured["data"]["InitiatorName"] == "test-initiator"
+    await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_b2pochi_fills_blank_typed_model(monkeypatch):
+    client = AsyncMpesa(make_config())
+    captured = await capture_post(client, monkeypatch)
+    request = B2PochiRequest(
+        InitiatorName="",
+        SecurityCredential="",
+        Amount=100,
+        PartyA=600984,
+        PartyB=254708374149,
+        Remarks="p",
+        QueueTimeOutURL="https://e.com/to",
+        ResultURL="https://e.com/r",
+    )
+
+    await client.b2pochi(request)
+
+    assert captured["data"]["SecurityCredential"] == "test-cred"
+    assert captured["data"]["InitiatorName"] == "test-initiator"
+    await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_tax_remittance_injects_configured_credentials(monkeypatch):
+    client = AsyncMpesa(make_config())
+    captured = await capture_post(client, monkeypatch)
+
+    await client.tax_remittance({
+        "Amount": "100",
+        "PartyA": "600984",
+        "AccountReference": "acc1",
+        "Remarks": "tax",
+        "QueueTimeOutURL": "https://e.com/to",
+        "ResultURL": "https://e.com/r",
+    })
+
+    assert captured["data"]["SecurityCredential"] == "test-cred"
+    assert captured["data"]["Initiator"] == "test-initiator"
+    await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_tax_remittance_preserves_explicit_typed_credentials(monkeypatch):
+    client = AsyncMpesa(make_config())
+    captured = await capture_post(client, monkeypatch)
+    request = TaxRemittanceRequest(
+        Initiator="caller-initiator",
+        SecurityCredential="caller-cred",
+        Amount="100",
+        PartyA="600984",
+        AccountReference="acc1",
+        Remarks="tax",
+        QueueTimeOutURL="https://e.com/to",
+        ResultURL="https://e.com/r",
+    )
+
+    await client.tax_remittance(request)
+
+    assert captured["data"]["SecurityCredential"] == "caller-cred"
+    assert captured["data"]["Initiator"] == "caller-initiator"
+    await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_service_accessors_share_the_direct_path(monkeypatch):
+    """Documented async accessors delegate to the direct async operations."""
+    client = AsyncMpesa(make_config())
+    sentinel = object()
+
+    async def fake_b2c(request):
+        return sentinel
+
+    monkeypatch.setattr(client, "b2c", fake_b2c)
+    try:
+        assert await client.b2c_service.send({"Amount": 1}) is sentinel
+    finally:
+        await client.close()
+
+
+class _ExplodingCache:
+    """A shared cache whose every operation fails (e.g. Redis is unreachable)."""
+
+    def get(self, key: str):
+        raise RuntimeError("cache down")
+
+    get_entry = get
+
+    def set(self, key: str, token: str, ttl_sec: int) -> None:
+        raise RuntimeError("cache down")
+
+    def delete(self, key: str) -> None:
+        raise RuntimeError("cache down")
+
+
+@pytest.mark.anyio
+async def test_async_shared_cache_read_failure_degrades_to_oauth():
+    client = AsyncMpesa(make_config(shared_token_cache=_ExplodingCache()))
+    try:
+        with respx.mock:
+            respx.get(
+                "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+                params={"grant_type": "client_credentials"},
+            ).respond(200, json={"access_token": "fresh-token", "expires_in": 3599})
+            assert await client._token_manager.get_token() == "fresh-token"
+    finally:
+        await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_shared_cache_timeout_degrades_to_oauth(monkeypatch):
+    """A blocking cache read is bounded so the event loop is not held."""
+
+    class _SlowCache:
+        def get_entry(self, key: str):
+            time.sleep(0.2)
+            return "stale-token", time.time() + 300
+
+        get = get_entry
+
+        def set(self, key: str, token: str, ttl_sec: int) -> None:
+            return None
+
+        def delete(self, key: str) -> None:
+            return None
+
+    monkeypatch.setattr(async_module, "_ASYNC_CACHE_TIMEOUT_SEC", 0.01)
+    client = AsyncMpesa(make_config(shared_token_cache=_SlowCache()))
+    try:
+        with respx.mock:
+            respx.get(
+                "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+                params={"grant_type": "client_credentials"},
+            ).respond(200, json={"access_token": "fresh-token", "expires_in": 3599})
+            assert await client._token_manager.get_token() == "fresh-token"
+    finally:
+        await client.close()
+
+
+@pytest.mark.anyio
+async def test_async_shared_cache_write_failure_does_not_fail_the_call():
+    cache = InMemorySharedTokenCache()
+    client = AsyncMpesa(make_config(shared_token_cache=cache))
+    try:
+        def explode(file_like, *args, **kwargs):
+            raise RuntimeError("cache down")
+
+        # Replace the write path with one that fails, without touching reads.
+        cache.set = explode  # type: ignore[method-assign]
+        with respx.mock:
+            respx.get(
+                "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+                params={"grant_type": "client_credentials"},
+            ).respond(200, json={"access_token": "fresh-token", "expires_in": 3599})
+            assert await client._token_manager.get_token() == "fresh-token"
+    finally:
+        await client.close()
+        cache.dispose()

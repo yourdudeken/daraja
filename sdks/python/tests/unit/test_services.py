@@ -3,7 +3,7 @@
 import pytest
 
 from daraja.exceptions import ValidationError
-from daraja.models import MpesaConfig
+from daraja.models import B2CRequest, MpesaConfig
 from daraja.services import (
     AccountBalanceService,
     AgeOnNetworkService,
@@ -14,6 +14,7 @@ from daraja.services import (
     C2BService,
     DynamicQRService,
     IMSIService,
+    IMSIV2Service,
     IoTSIMService,
     LipaNaBongaService,
     MobileCenterService,
@@ -52,8 +53,9 @@ class FakePost:
             "ResponseDescription": "ok",
         }
 
-    def __call__(self, endpoint, payload):
+    def __call__(self, endpoint, payload, headers=None):
         self.calls.append((endpoint, payload))
+        self.last_headers = headers
         return self.response
 
 
@@ -210,8 +212,6 @@ class TestB2CService:
     def test_send_with_model_fills_missing(self):
         post = FakePost()
         service = B2CService(post, make_config())
-        from daraja.models import B2CRequest
-
         request = B2CRequest(
             OriginatorConversationID="600997_Test_32et3241ed8yu",
             InitiatorName="",
@@ -227,6 +227,30 @@ class TestB2CService:
         service.send(request)
         assert request.SecurityCredential == "cred"
         assert request.InitiatorName == "initiator"
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [("OriginatorConversationID", "   "), ("QueueTimeOutURL", "")],
+    )
+    def test_send_rejects_blank_required_field(self, field, value):
+        post = FakePost()
+        service = B2CService(post, make_config())
+        request = B2CRequest(
+            OriginatorConversationID="600997_Test_32et3241ed8yu",
+            InitiatorName="",
+            SecurityCredential="",
+            CommandID="SalaryPayment",
+            Amount=100,
+            PartyA=600984,
+            PartyB=254708374149,
+            Remarks="salary",
+            QueueTimeOutURL="https://example.com/to",
+            ResultURL="https://example.com/r",
+        )
+        setattr(request, field, value)
+        with pytest.raises(ValidationError):
+            service.send(request)
+        assert post.calls == []
 
     def test_send_invalid_amount_raises(self):
         service = B2CService(FakePost(), make_config())
@@ -368,6 +392,19 @@ class TestIMSIService:
         result = service.query({"customerNumber": "254708374149"})
         assert result.imsi == "639002000000000"
         assert post.calls[0][0] == "IMSI"
+
+
+class TestIMSIV2Service:
+    def test_query_uses_distinct_path_and_hashed_model(self):
+        post = FakePost({"hashedImsi": "SYNTHETIC_HASHED_IMSI_VALUE"})
+        service = IMSIV2Service(post)
+        result = service.query({"customerNumber": "254708374149"})
+        assert result.hashedImsi == "SYNTHETIC_HASHED_IMSI_VALUE"
+        assert post.calls[0][0] == "IMSI_V2"
+        assert post.calls[0][0] != "IMSI"
+        assert not hasattr(result, "imsi")
+        assert not hasattr(result, "lastSwapDate")
+        assert not hasattr(result, "msisdnRegistrationDate")
 
 
 class TestIoTSIMService:
@@ -725,7 +762,7 @@ class TestBusinessGoodsService:
 class TestBillManagerService:
     def test_opt_in(self):
         post = FakePost({"app_key": "ak", "resmsg": "ok", "rescode": "0"})
-        service = BillManagerService(post)
+        service = BillManagerService(post, "test-app-key")
         result = service.opt_in({
             "shortcode": "600984",
             "email": "a@b.com",
@@ -738,7 +775,7 @@ class TestBillManagerService:
 
     def test_send_single_invoice(self):
         post = FakePost({"resmsg": "ok", "rescode": "0"})
-        service = BillManagerService(post)
+        service = BillManagerService(post, "test-app-key")
         result = service.send_single_invoice({
             "externalReference": "ext1",
             "billedFullName": "John",
@@ -754,7 +791,7 @@ class TestBillManagerService:
 
     def test_send_bulk_invoice(self):
         post = FakePost({"resmsg": "ok", "rescode": "0"})
-        service = BillManagerService(post)
+        service = BillManagerService(post, "test-app-key")
         result = service.send_bulk_invoice({
             "invoices": [{
                 "externalReference": "ext1",
@@ -773,7 +810,7 @@ class TestBillManagerService:
 
     def test_reconciliation(self):
         post = FakePost({"resmsg": "ok", "rescode": "0"})
-        service = BillManagerService(post)
+        service = BillManagerService(post, "test-app-key")
         result = service.reconciliation({
             "paymentDate": "2024-01-01",
             "paidAmount": "100",
@@ -788,20 +825,20 @@ class TestBillManagerService:
 
     def test_cancel_single_invoice(self):
         post = FakePost({"resmsg": "ok", "rescode": "0"})
-        service = BillManagerService(post)
+        service = BillManagerService(post, "test-app-key")
         service.cancel_single_invoice({"externalReference": "ext1"})
         assert post.calls[0][0] == "BILL_MANAGER_CANCEL_SINGLE"
 
     def test_cancel_bulk_invoices(self):
         post = FakePost({"resmsg": "ok", "rescode": "0"})
-        service = BillManagerService(post)
+        service = BillManagerService(post, "test-app-key")
         service.cancel_bulk_invoices({"externalReferences": [{"externalReference": "ext1"}]})
         assert post.calls[0][0] == "BILL_MANAGER_CANCEL_BULK"
         assert isinstance(post.calls[0][1], list)
 
     def test_change_opt_in(self):
         post = FakePost({"resmsg": "ok", "rescode": "0"})
-        service = BillManagerService(post)
+        service = BillManagerService(post, "test-app-key")
         service.change_opt_in({
             "shortcode": "600984",
             "email": "a@b.com",

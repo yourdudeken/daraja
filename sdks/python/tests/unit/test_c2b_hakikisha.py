@@ -142,10 +142,19 @@ class TestValidationEndpoint:
         assert status == 422
         assert payload["errorMessage"]
 
-    def test_expired_token_is_rejected(self, handler: C2BHakikishaHandler) -> None:
-        token = self._issue_token(handler)
+    def test_expired_token_is_rejected(self) -> None:
+        now = [1000.0]
+        handler = C2BHakikishaHandler(
+            "partner-user",
+            "partner-pass",
+            token_ttl=10,
+            clock=lambda: now[0],
+        )
+        payload, status = handler.token_endpoint(_basic("partner-user", "partner-pass"))
+        assert status == 200
+        token = payload["access_token"]
 
-        handler._token_expires_at = time.time() - 1  # noqa: SLF001 - test hook
+        now[0] += 11
 
         _, status = handler.validation_endpoint(f"Bearer {token}", _request())
 
@@ -160,6 +169,95 @@ class TestValidationEndpoint:
         assert short.is_token_valid(token)
         time.sleep(1.1)
         assert not short.is_token_valid(token)
+
+
+class TestBoundedTokenMap:
+    """FR-20/AC-25: tokens are keyed by client identity and bounded."""
+
+    def test_two_clients_each_validate_their_own_token(self) -> None:
+        handler = C2BHakikishaHandler(
+            "",
+            "",
+            resolve_account_name=lambda account_number, shortcode: "Account",
+            clients={"client-a": "pass-a", "client-b": "pass-b"},
+        )
+
+        token_a = handler.token_endpoint(_basic("client-a", "pass-a"))[0]["access_token"]
+        token_b = handler.token_endpoint(_basic("client-b", "pass-b"))[0]["access_token"]
+
+        assert handler.is_token_valid(token_a, client="client-a")
+        assert handler.is_token_valid(token_b, client="client-b")
+        # A token issued for one identity is not valid for the other identity.
+        assert not handler.is_token_valid(token_a, client="client-b")
+        assert not handler.is_token_valid(token_b, client="client-a")
+        _, status = handler.validation_endpoint(f"Bearer {token_a}", _request())
+        assert status == 200
+
+    def test_token_from_another_handler_is_rejected(self) -> None:
+        first = C2BHakikishaHandler("client-a", "pass-a")
+        second = C2BHakikishaHandler("client-b", "pass-b")
+
+        payload, _ = first.token_endpoint(_basic("client-a", "pass-a"))
+        token = payload["access_token"]
+
+        assert second.is_token_valid(token) is False
+
+    def test_full_map_evicts_oldest_entry_deterministically(self) -> None:
+        handler = C2BHakikishaHandler(
+            "",
+            "",
+            clients={"a": "pa", "b": "pb", "c": "pc"},
+            max_tokens=2,
+            clock=lambda: 1000.0,
+        )
+
+        token_a = handler.token_endpoint(_basic("a", "pa"))[0]["access_token"]
+        token_b = handler.token_endpoint(_basic("b", "pb"))[0]["access_token"]
+        token_c = handler.token_endpoint(_basic("c", "pc"))[0]["access_token"]
+
+        assert handler.is_token_valid(token_a) is False
+        assert handler.is_token_valid(token_b) is True
+        assert handler.is_token_valid(token_c) is True
+
+    def test_reissue_refreshes_recency_before_eviction(self) -> None:
+        handler = C2BHakikishaHandler(
+            "",
+            "",
+            clients={"a": "pa", "b": "pb", "c": "pc"},
+            max_tokens=2,
+            clock=lambda: 1000.0,
+        )
+
+        handler.token_endpoint(_basic("a", "pa"))
+        token_b = handler.token_endpoint(_basic("b", "pb"))[0]["access_token"]
+        token_a = handler.token_endpoint(_basic("a", "pa"))[0]["access_token"]
+        token_c = handler.token_endpoint(_basic("c", "pc"))[0]["access_token"]
+
+        # `b` was the least recently issued entry, so it is evicted first.
+        assert handler.is_token_valid(token_b) is False
+        assert handler.is_token_valid(token_a) is True
+        assert handler.is_token_valid(token_c) is True
+
+    def test_expired_entries_are_purged_before_eviction(self) -> None:
+        now = [1000.0]
+        handler = C2BHakikishaHandler(
+            "",
+            "",
+            clients={"a": "pa", "b": "pb"},
+            max_tokens=1,
+            token_ttl=10,
+            clock=lambda: now[0],
+        )
+
+        handler.token_endpoint(_basic("a", "pa"))
+        now[0] += 11
+        token_b = handler.token_endpoint(_basic("b", "pb"))[0]["access_token"]
+
+        assert handler.is_token_valid(token_b) is True
+
+    def test_zero_bound_is_rejected(self) -> None:
+        with pytest.raises(ValueError):
+            C2BHakikishaHandler("u", "p", max_tokens=0)
 
 
 class TestBuildResponse:

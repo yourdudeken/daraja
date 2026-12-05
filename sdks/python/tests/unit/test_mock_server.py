@@ -167,7 +167,7 @@ class TestRetryMock:
                 "CustomerMessage": "Success",
             })
 
-        router.route(method="POST", url=f"{BASE_URL}/mpesa/stkpush/v1/processrequest").mock(
+        router.route(method="GET", url=f"{BASE_URL}/mpesa/stkpushquery/v1/query").mock(
             side_effect=response_handler,
         )
 
@@ -175,9 +175,7 @@ class TestRetryMock:
         client._config.retry_config.base_delay_ms = 10
         client._config.retry_config.max_delay_ms = 100
 
-        result = client._request("POST", f"{BASE_URL}/mpesa/stkpush/v1/processrequest", {
-            "Amount": 100,
-        })
+        result = client._request("GET", f"{BASE_URL}/mpesa/stkpushquery/v1/query")
 
         assert result["ResponseCode"] == "0"
         assert attempts[0] == 3
@@ -193,7 +191,7 @@ class TestRetryMock:
             attempts[0] += 1
             return Response(500, json={"errorMessage": "Server Error"})
 
-        router.route(method="POST", url=f"{BASE_URL}/mpesa/stkpush/v1/processrequest").mock(
+        router.route(method="GET", url=f"{BASE_URL}/mpesa/stkpushquery/v1/query").mock(
             side_effect=response_handler,
         )
 
@@ -203,9 +201,7 @@ class TestRetryMock:
 
         from daraja.exceptions import MpesaAPIError
         with pytest.raises(MpesaAPIError):
-            client._request("POST", f"{BASE_URL}/mpesa/stkpush/v1/processrequest", {
-                "Amount": 100,
-            })
+            client._request("GET", f"{BASE_URL}/mpesa/stkpushquery/v1/query")
 
         assert attempts[0] == 3
 

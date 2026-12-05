@@ -1,9 +1,21 @@
 import decimal
 import logging
 from decimal import Decimal
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+from pydantic import (
+    ValidationError as PydanticValidationError,
+)
+
+from daraja.exceptions import ValidationError
 
 
 @runtime_checkable
@@ -34,6 +46,79 @@ def _parse_decimal(value: Any) -> Decimal:
         raise ValueError(f"not a valid decimal amount: {value!r}") from exc
 
 
+RequestModel = TypeVar("RequestModel", bound=BaseModel)
+
+
+def validate_request(
+    model: type[RequestModel], request: RequestModel | dict[str, Any]
+) -> RequestModel:
+    """Validate a dict or caller-held model at one SDK boundary.
+
+    Re-serializing a model instance before validation catches post-construction
+    mutation, ``model_copy``, and ``model_construct`` bypasses. The same
+    ``pydantic.ValidationError`` is raised for direct-client and service calls.
+    """
+    data = request.model_dump() if isinstance(request, BaseModel) else request
+    return model.model_validate(data)
+
+
+def to_wire_dict(request: BaseModel) -> dict[str, Any]:
+    """Serialize with the single Python wire policy.
+
+    Required fields and explicit zero/false values are preserved; absent
+    optional fields are omitted rather than emitted as JSON ``null``.
+    """
+    return request.model_dump(exclude_none=True)
+
+
+def _safe_validation_summary(exc: PydanticValidationError) -> str:
+    """Summarize a pydantic error without echoing payload values.
+
+    Only the failing field locations and pydantic error kinds are included, so
+    a malformed callback body cannot leak customer data through an exception
+    message or log line (FR-14, AC-18, AC-19).
+    """
+    parts: list[str] = []
+    for error in exc.errors()[:5]:
+        location = ".".join(str(item) for item in error.get("loc", ()))
+        kind = str(error.get("type", "invalid"))
+        parts.append(f"{location}: {kind}" if location else kind)
+    return "; ".join(parts)
+
+
+def parse_typed(
+    model: type[RequestModel],
+    data: Any,
+    *,
+    label: str = "response",
+    request_id: str | None = None,
+) -> RequestModel:
+    """Validate a wire payload into ``model`` or raise an SDK taxonomy error.
+
+    Raw pydantic ``ValidationError`` and ``TypeError`` from model construction
+    must not escape the SDK boundary (FR-14, AC-18, AC-19). The message names
+    the payload kind, model, and failing field locations only; it never includes
+    payload values, and ``raw_response`` is deliberately left unset so an
+    unredacted body is not attached to the error.
+    """
+    if not isinstance(data, dict):
+        raise ValidationError(
+            f"Invalid {label} payload for {model.__name__}: expected a JSON object.",
+            request_id=request_id,
+        )
+    try:
+        return model.model_validate(data)
+    except PydanticValidationError as exc:
+        summary = _safe_validation_summary(exc)
+        message = f"Invalid {label} payload for {model.__name__}"
+        message = f"{message}: {summary}" if summary else f"{message}."
+        raise ValidationError(
+            message,
+            request_id=request_id,
+            cause=exc,
+        ) from exc
+
+
 class RetryConfig(BaseModel):
     max_retries: int = 3
     base_delay_ms: int = 1000
@@ -46,6 +131,29 @@ class ConnectionPoolConfig(BaseModel):
     keepalive_expiry: float = 30.0
 
 
+class RetryAllowlistConfig(BaseModel):
+    """Explicit retry allowlist.
+
+    The top-level `MpesaConfig.retry_money_moving_posts` flag gates the opt-in and
+    defaults to disabled. `operations` is deliberately narrow: B2C is the only
+    currently approved operation, and its retries are keyed by the
+    merchant-generated `OriginatorConversationID` of each request.
+    """
+
+    operations: frozenset[str] = Field(default_factory=lambda: frozenset({"B2C"}))
+
+    @field_validator("operations")
+    @classmethod
+    def _only_b2c(cls, value: frozenset[str]) -> frozenset[str]:
+        unsupported = value - {"B2C"}
+        if unsupported:
+            raise ValueError(
+                "B2C is the only operation eligible for money-POST retry opt-in; "
+                f"unsupported operations: {sorted(unsupported)}"
+            )
+        return value
+
+
 class MpesaConfig(BaseModel):
     model_config = {"arbitrary_types_allowed": True}
 
@@ -56,9 +164,16 @@ class MpesaConfig(BaseModel):
     initiator_name: str | None = None
     initiator_password: str | None = None
     security_credential: str | None = None
+    bill_manager_app_key: str | None = None
+    verify_webhook_signature: bool = True
+    webhook_secret: str | None = None
+    webhook_header: str | None = None
+    webhook_algorithm: str | None = None
     timeout: int = 30
     max_retries: int | None = None
     retry_config: RetryConfig = RetryConfig()
+    retry_money_moving_posts: bool = False
+    retry_allowlist: RetryAllowlistConfig = RetryAllowlistConfig()
     circuit_breaker_config: dict[str, Any] | None = None
     rate_limiter_config: dict[str, Any] | None = None
     enable_idempotency: bool = True
@@ -182,14 +297,61 @@ class C2BValidationRequest(BaseModel):
     MiddleName: str = ""
     LastName: str = ""
 
+    @field_validator("OrgAccountBalance")
+    @classmethod
+    def _blank_for_validation(cls, value: str) -> str:
+        if value.strip():
+            raise ValueError("OrgAccountBalance must be blank for validation callbacks")
+        return value
+
+
+class C2BConfirmationRequest(BaseModel):
+    TransactionType: str
+    TransID: str
+    TransTime: str
+    TransAmount: str
+    BusinessShortCode: str
+    BillRefNumber: str
+    InvoiceNumber: str = ""
+    OrgAccountBalance: str
+    ThirdPartyTransID: str = ""
+    MSISDN: str
+    FirstName: str
+    MiddleName: str = ""
+    LastName: str = ""
+
+    @field_validator("OrgAccountBalance")
+    @classmethod
+    def _present_for_confirmation(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("OrgAccountBalance is required for confirmation callbacks")
+        return value
+
 
 class C2BValidationResponse(BaseModel):
     ResultCode: str
     ResultDesc: str
 
 
+def classify_c2b_payload(payload: dict[str, Any]) -> Literal["c2b:validation", "c2b:confirmation"]:
+    """Classify a C2B callback by typed shape, never by ``TransID`` presence."""
+    if not isinstance(payload, dict):
+        raise ValidationError("C2B callback payload must be a JSON object")
+    try:
+        C2BConfirmationRequest.model_validate(payload)
+    except ValueError:
+        pass
+    else:
+        return "c2b:confirmation"
+    try:
+        C2BValidationRequest.model_validate(payload)
+    except ValueError as exc:
+        raise ValidationError("Ambiguous C2B callback payload") from exc
+    return "c2b:validation"
+
+
 class B2CRequest(BaseModel):
-    OriginatorConversationID: str | None = None
+    OriginatorConversationID: str = Field(min_length=1)
     InitiatorName: str
     SecurityCredential: str
     CommandID: Literal["SalaryPayment", "BusinessPayment", "PromotionPayment"]
@@ -197,9 +359,16 @@ class B2CRequest(BaseModel):
     PartyA: int
     PartyB: int
     Remarks: str = Field(min_length=2, max_length=100)
-    QueueTimeOutURL: str
+    QueueTimeOutURL: str = Field(min_length=1)
     ResultURL: str
     Occassion: str | None = Field(default=None, max_length=100)
+
+    @field_validator("OriginatorConversationID", "QueueTimeOutURL")
+    @classmethod
+    def _non_empty_b2c_field(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must be a non-empty string")
+        return value
 
 
 class B2CResponse(BaseModel):
@@ -230,6 +399,11 @@ class ReversalResponse(BaseModel):
 
 
 class TransactionStatusRequest(BaseModel):
+    # Keep string-rendered validation errors free of request input, which
+    # carries SecurityCredential (NFR-03, AC-23). Structured errors()["input"]
+    # is still deferred to FR-18/C6.3 redaction.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     Initiator: str
     SecurityCredential: str
     CommandID: Literal["TransactionStatusQuery"]
@@ -241,6 +415,26 @@ class TransactionStatusRequest(BaseModel):
     QueueTimeOutURL: str
     Remarks: str = Field(max_length=100)
     Occasion: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def _require_exactly_one_identifier(self) -> "TransactionStatusRequest":
+        has_transaction_id = bool(self.TransactionID and self.TransactionID.strip())
+        has_original_conversation_id = bool(
+            self.OriginalConversationID and self.OriginalConversationID.strip()
+        )
+        if not has_transaction_id and not has_original_conversation_id:
+            raise ValueError(
+                "Either TransactionID or OriginalConversationID is required"
+            )
+        if has_transaction_id and has_original_conversation_id:
+            raise ValueError(
+                "Provide exactly one of TransactionID or OriginalConversationID, not both"
+            )
+        if not has_transaction_id:
+            self.TransactionID = None
+        if not has_original_conversation_id:
+            self.OriginalConversationID = None
+        return self
 
 
 class TransactionStatusResponse(BaseModel):
@@ -269,11 +463,12 @@ class AccountBalanceResponse(BaseModel):
 
 
 class AccountInfo(BaseModel):
-    accountName: str = ""
-    currency: str = ""
-    availableBalance: Decimal = Decimal("0")
-    unclearedFunds: Decimal = Decimal("0")
-    reservedFunds: Decimal = Decimal("0")
+    accountName: str
+    currency: str
+    availableBalance: Decimal
+    unclearedFunds: Decimal
+    reservedFunds: Decimal
+    unmappedValue: Decimal
 
 
 class AccountBalanceResult(BaseModel):
@@ -401,6 +596,18 @@ class IMSIResponse(BaseModel):
     lastSwapDate: str = ""
     msisdnRegistrationDate: str = ""
     customerNumber: str = ""
+
+
+class IMSIV2Request(BaseModel):
+    customerNumber: str = ""
+
+
+class IMSIV2Response(BaseModel):
+    """Repository-derived hashed-only V2 response; V1 age/swap fields are forbidden."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hashedImsi: str
 
 
 class IoTSIMRequest(BaseModel):
@@ -1081,6 +1288,8 @@ __all__ = [
     "QueryOrgInfoResponse",
     "IMSIRequest",
     "IMSIResponse",
+    "IMSIV2Request",
+    "IMSIV2Response",
     "IoTSIMRequest",
     "IoTSIMResponse",
     "B2PochiRequest",

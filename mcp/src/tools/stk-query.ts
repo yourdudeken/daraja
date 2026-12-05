@@ -1,6 +1,12 @@
-import type { Mpesa } from "daraja-sdk-ts";
+import type { Mpesa, STKQueryRequest } from "daraja-sdk-ts";
 import type { Tool } from "./index.js";
-import { assertNonEmptyString, assertNumber } from "./validate.js";
+import {
+  assertNonEmptyString,
+  assertNumericString,
+  assertOnlyFields,
+} from "./validate.js";
+
+const INPUT_FIELDS = ["checkoutRequestID", "businessShortCode"] as const;
 
 export const stkQueryTool: Tool = {
   name: "stk_query",
@@ -8,12 +14,17 @@ export const stkQueryTool: Tool = {
   required: ["checkoutRequestID", "businessShortCode"],
   inputSchema: {
     checkoutRequestID: { type: "string", description: "The CheckoutRequestID returned from stk_push" },
-    businessShortCode: { type: "number", description: "Organization's shortcode (5-7 digits)" },
+    businessShortCode: { type: "integer", description: "Organization's shortcode (5-7 digits)", minimum: 1 },
   },
-  handler: async (input, client) => {
-    return client.stkPush.query({
+  handler: async (input, client: Mpesa) => {
+    assertOnlyFields(input, INPUT_FIELDS);
+    const request: STKQueryRequest = {
       CheckoutRequestID: assertNonEmptyString(input.checkoutRequestID, "checkoutRequestID"),
-      BusinessShortCode: assertNumber(input.businessShortCode, "businessShortCode", { min: 1 }),
-    } as never);
+      BusinessShortCode: assertNumericString(input.businessShortCode, "businessShortCode", { min: 1 }),
+      // Resolved by the SDK service from the configured passkey.
+      Password: "",
+      Timestamp: "",
+    };
+    return client.stkPush.query(request);
   },
 };

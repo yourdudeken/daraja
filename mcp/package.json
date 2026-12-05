@@ -21,7 +21,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
-    "daraja-sdk-ts": "1.0.1",
+    "axios": "^1.7.0",
+    "daraja-sdk-ts": "file:../sdks/typescript",
     "express": "^4.21.0",
     "express-rate-limit": "^8.7.1"
   },

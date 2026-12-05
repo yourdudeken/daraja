@@ -46,7 +46,7 @@ class WebhookRetryQueue:
 
             try:
                 record.attempts += 1
-                self._webhook_manager.emit(record.event, record.payload)
+                self._webhook_manager.dispatch_verified_event(record.event, record.payload)
                 self._logger.info("Retrying webhook delivery",
                                   extra={"event": record.event, "attempt": record.attempts})
             except Exception as e:

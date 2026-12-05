@@ -5,6 +5,7 @@ from opentelemetry.trace import Span as OTelSpan
 from opentelemetry.trace import StatusCode
 
 from daraja._version import __version__
+from daraja.utils.redaction import redact, scrub_secrets
 
 
 class Span:
@@ -58,17 +59,23 @@ class OTelSpanWrapper(Span):
         self._span = span
 
     def set_attribute(self, key: str, value: Any) -> None:
-        self._span.set_attribute(key, value)
+        self._span.set_attribute(key, redact(value, key))
 
     def add_event(self, name: str, attributes: dict[str, Any] | None = None) -> None:
-        self._span.add_event(name, attributes)
+        self._span.add_event(name, redact(attributes or {}))
 
     def record_exception(self, error: Exception) -> None:
-        self._span.record_exception(error)
+        # Telemetry must not carry credentials or PII echoed in a message
+        # (FR-18, NFR-03). Keep the original traceback for diagnostics.
+        sanitized = RuntimeError(scrub_secrets(str(error)))
+        sanitized.__traceback__ = error.__traceback__
+        self._span.record_exception(sanitized)
 
     def set_status(self, code: str, message: str | None = None) -> None:
         if code == "error":
-            self._span.set_status(StatusCode.ERROR, message)
+            self._span.set_status(
+                StatusCode.ERROR, None if message is None else scrub_secrets(message)
+            )
         else:
             self._span.set_status(StatusCode.OK)
 

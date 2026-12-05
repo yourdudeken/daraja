@@ -21,7 +21,7 @@ from tests.fixtures.callback_payloads import STK_CALLBACK_FAILED, STK_CALLBACK_S
 
 class TestWebhookManager:
     def test_on_and_emit(self):
-        manager = WebhookManager()
+        manager = WebhookManager(verify_signature=False)
         received = []
 
         def handler(event_type, payload):
@@ -32,11 +32,11 @@ class TestWebhookManager:
         assert received == [("stk:callback", {"ok": True})]
 
     def test_emit_no_handlers_does_not_raise(self):
-        manager = WebhookManager()
+        manager = WebhookManager(verify_signature=False)
         manager.emit("unknown:event", {})  # should not raise
 
     def test_off_removes_handler(self):
-        manager = WebhookManager()
+        manager = WebhookManager(verify_signature=False)
         received = []
 
         def handler(event_type, payload):
@@ -48,7 +48,7 @@ class TestWebhookManager:
         assert received == []
 
     def test_handler_error_is_raised(self):
-        manager = WebhookManager()
+        manager = WebhookManager(verify_signature=False)
 
         def bad_handler(event_type, payload):
             raise RuntimeError("boom")
@@ -122,9 +122,12 @@ class TestWebhookManager:
 
 
 class RaisingManager:
-    """A webhook manager whose emit always raises, to exercise retry/DLQ paths."""
+    """A webhook manager whose verified dispatch always raises, for retry/DLQ paths."""
 
-    def emit(self, event_type, payload):
+    def emit(self, event_type, payload, context=None):
+        raise RuntimeError("boom")
+
+    def dispatch_verified_event(self, event_type, payload):
         raise RuntimeError("boom")
 
 
@@ -207,6 +210,7 @@ class TestPersistentWebhookRetryQueue:
         assert os.path.dirname(queue._db_path) != str(tmp_path)
         queue.close()
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
     def test_default_db_path_creates_owner_only_directory(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
@@ -221,27 +225,34 @@ class TestPersistentWebhookRetryQueue:
 
 
 class TestHealthEndpoint:
-    def test_healthy_when_token_ok(self):
+    def test_healthy_when_token_valid(self):
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self) -> bool:
                 return True
 
         health = create_health_endpoint(FakeClient())  # type: ignore[arg-type]
         result = health()
         assert result["status"] == "healthy"
-        assert result["token_ok"] is True
-        assert "version" in result
-        assert "uptime" in result
+        assert result["tokenOk"] is True
+        assert result["environment"] == "sandbox"
+        assert result["runtime"]["name"] == "python"
+        assert "checkedAt" in result
+        assert set(result) == {"status", "tokenOk", "environment", "runtime", "checkedAt"}
 
     def test_degraded_when_token_fails(self):
         class FakeClient:
+            environment = "production"
+
             def check_token(self) -> bool:
                 return False
 
         health = create_health_endpoint(FakeClient())  # type: ignore[arg-type]
         result = health()
         assert result["status"] == "degraded"
-        assert result["token_ok"] is False
+        assert result["tokenOk"] is False
+        assert result["environment"] == "production"
 
 
 class TestCli:
@@ -306,3 +317,124 @@ class TestCli:
         assert exc_info.value.code == 1
         captured = capsys.readouterr()
         assert "Error:" in captured.err
+
+
+class TestCliSecrets:
+    def test_resolves_from_environment(self, monkeypatch):
+        from daraja.cli import resolve_cli_secrets
+
+        monkeypatch.setenv("DARAJA_CONSUMER_KEY", "env-key")
+        monkeypatch.setenv("DARAJA_CONSUMER_SECRET", "env-secret")
+        secrets = resolve_cli_secrets()
+        assert secrets["consumer_key"] == "env-key"
+        assert secrets["consumer_secret"] == "env-secret"
+
+    def test_argv_overrides_environment(self, monkeypatch):
+        from daraja.cli import resolve_cli_secrets
+
+        monkeypatch.setenv("DARAJA_CONSUMER_KEY", "env-key")
+        secrets = resolve_cli_secrets(consumer_key="argv-key")
+        assert secrets["consumer_key"] == "argv-key"
+
+    def test_resolves_from_file_with_snake_and_camel_keys(self, tmp_path):
+        from daraja.cli import resolve_cli_secrets
+
+        path = tmp_path / "secrets.json"
+        path.write_text(
+            json.dumps({"consumer_key": "file-key", "consumerSecret": "file-secret"}),
+            encoding="utf-8",
+        )
+        secrets = resolve_cli_secrets(secrets_file=str(path))
+        assert secrets["consumer_key"] == "file-key"
+        assert secrets["consumer_secret"] == "file-secret"
+
+    def test_resolves_from_stdin(self, monkeypatch):
+        from daraja import cli
+
+        monkeypatch.setattr(
+            "sys.stdin", __import__("io").StringIO(json.dumps({"consumer_key": "stdin-key"}))
+        )
+        monkeypatch.setattr(cli, "_stdin_consumed", False)
+        secrets = cli.resolve_cli_secrets(secrets_stdin=True)
+        assert secrets["consumer_key"] == "stdin-key"
+
+    def test_rejects_unreadable_file_without_echoing_path(self):
+        from daraja.cli import resolve_cli_secrets
+
+        with pytest.raises(ValueError, match="unable to read --secrets-file"):
+            resolve_cli_secrets(secrets_file="definitely-not-here.json")
+
+    def test_rejects_invalid_json(self, tmp_path):
+        from daraja.cli import resolve_cli_secrets
+
+        path = tmp_path / "secrets.json"
+        path.write_text("{not json", encoding="utf-8")
+        with pytest.raises(ValueError, match="not valid JSON"):
+            resolve_cli_secrets(secrets_file=str(path))
+
+    def test_rejects_non_object_document(self, tmp_path):
+        from daraja.cli import resolve_cli_secrets
+
+        path = tmp_path / "secrets.json"
+        path.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
+        with pytest.raises(ValueError, match="must be a JSON object"):
+            resolve_cli_secrets(secrets_file=str(path))
+
+    def test_rejects_both_sources(self):
+        from daraja.cli import resolve_cli_secrets
+
+        with pytest.raises(ValueError, match="not both"):
+            resolve_cli_secrets(secrets_file="x.json", secrets_stdin=True)
+
+    def test_require_secret_lists_channels_and_not_value(self):
+        from daraja.cli import require_secret
+
+        with pytest.raises(ValueError) as exc_info:
+            require_secret(None, "Consumer key", "consumer_key", "--consumer-key")
+        message = str(exc_info.value)
+        assert "Consumer key is required" in message
+        assert "--consumer-key" in message
+        assert "--secrets-file" in message
+        assert "--secrets-stdin" in message
+        assert "DARAJA_CONSUMER_KEY" in message
+
+    def test_token_command_hides_token_by_default(self, monkeypatch, capsys):
+        from daraja import cli
+
+        class FakeClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def get_access_token(self):
+                return "secret-token-value"
+
+        monkeypatch.setattr(cli, "Mpesa", lambda config: FakeClient())
+        monkeypatch.setenv("DARAJA_CONSUMER_KEY", "env-key")
+        monkeypatch.setenv("DARAJA_CONSUMER_SECRET", "env-secret")
+        cli.cmd_token(type("Args", (), {"env": "sandbox"})())
+        out = capsys.readouterr().out
+        assert "secret-token-value" not in out
+        assert json.loads(out)["token_received"] is True
+
+    def test_token_command_prints_token_with_show_token(self, monkeypatch, capsys):
+        from daraja import cli
+
+        class FakeClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def get_access_token(self):
+                return "secret-token-value"
+
+        monkeypatch.setattr(cli, "Mpesa", lambda config: FakeClient())
+        monkeypatch.setenv("DARAJA_CONSUMER_KEY", "env-key")
+        monkeypatch.setenv("DARAJA_CONSUMER_SECRET", "env-secret")
+        cli.cmd_token(type("Args", (), {"env": "sandbox", "show_token": True})())
+        out = capsys.readouterr().out
+        assert json.loads(out)["access_token"] == "secret-token-value"

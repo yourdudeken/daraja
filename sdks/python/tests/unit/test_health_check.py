@@ -2,7 +2,9 @@
 
 Both the sync and async clients expose a public ``check_token()`` accessor (no
 ``_token_manager`` poking) and the async health endpoint must await it instead of
-leaving an un-awaited coroutine that always reports ``token_ok=True``.
+leaving an un-awaited coroutine that always reports ``tokenOk=True``.
+The payload must be the canonical camelCase schema (``specs/05-data-model.md``
+5.9) with no legacy snake_case or runtime keys.
 """
 
 from __future__ import annotations
@@ -12,12 +14,19 @@ import pytest
 import respx
 from httpx import Response
 
-from daraja import AsyncMpesa, Mpesa
+from daraja import AsyncMpesa, Mpesa, __version__
 from daraja.health import create_async_health_endpoint, create_health_endpoint
 
 BASE_URL = "https://sandbox.safaricom.co.ke"
 TOKEN_URL = f"{BASE_URL}/oauth/v1/generate"
 TOKEN_PARAMS = {"grant_type": "client_credentials"}
+
+
+def _assert_canonical(result: dict[str, object], environment: str = "sandbox") -> None:
+    assert set(result) == {"status", "tokenOk", "environment", "runtime", "checkedAt"}
+    assert result["environment"] == environment
+    assert result["runtime"] == {"name": "python", "version": __version__}
+    assert isinstance(result["checkedAt"], str) and result["checkedAt"]
 
 
 def _cfg() -> dict[str, object]:
@@ -37,8 +46,9 @@ class TestSyncHealth:
         )
         health = create_health_endpoint(Mpesa(_cfg()))
         result = health()
-        assert result["token_ok"] is True
+        assert result["tokenOk"] is True
         assert result["status"] == "healthy"
+        _assert_canonical(result)
 
     @respx.mock
     def test_degraded_when_token_endpoint_unreachable(self) -> None:
@@ -48,8 +58,9 @@ class TestSyncHealth:
         client = Mpesa(_cfg())
         health = create_health_endpoint(client)
         result = health()
-        assert result["token_ok"] is False
+        assert result["tokenOk"] is False
         assert result["status"] == "degraded"
+        _assert_canonical(result)
         # A public accessor must exist rather than callers touching _token_manager.
         assert client.check_token() is False
 
@@ -81,8 +92,9 @@ class TestAsyncHealth:
         health = create_async_health_endpoint(client)
         result = await health()
         # Previously the coroutine was never awaited and this was True.
-        assert result["token_ok"] is False
+        assert result["tokenOk"] is False
         assert result["status"] == "degraded"
+        _assert_canonical(result)
 
     @pytest.mark.anyio
     async def test_check_token_awaits_and_reports_false(
@@ -106,8 +118,9 @@ class TestAsyncHealth:
         monkeypatch.setattr(client._token_manager, "get_token", ok)
         health = create_async_health_endpoint(client)
         result = await health()
-        assert result["token_ok"] is True
+        assert result["tokenOk"] is True
         assert result["status"] == "healthy"
+        _assert_canonical(result)
 
 
 def test_sync_token_endpoint_404_is_degraded() -> None:
@@ -117,4 +130,4 @@ def test_sync_token_endpoint_404_is_degraded() -> None:
         )
         client = Mpesa(_cfg())
         result = create_health_endpoint(client)()
-        assert result["token_ok"] is False
+        assert result["tokenOk"] is False

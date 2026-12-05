@@ -4,38 +4,36 @@ from typing import Any
 
 from daraja import Mpesa, __version__
 
-_start_time: float | None = None
 
+def build_health_payload(
+    token_valid: bool,
+    environment: str,
+    error: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
+    """Build the canonical camelCase health payload shared by every surface.
 
-def _get_start_time() -> float:
-    global _start_time
-    if _start_time is None:
-        import time
-
-        _start_time = time.time()
-    return _start_time
-
-
-def _payload(token_ok: bool) -> dict[str, Any]:
-    import sys
+    See ``specs/05-data-model.md`` section 5.9. Legacy snake_case keys are never
+    emitted; migration notes map the old names to ``tokenOk`` and ``runtime``.
+    """
     import time
 
-    start = _get_start_time()
-    return {
-        "status": "healthy" if token_ok else "degraded",
-        "version": __version__,
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "token_ok": token_ok,
-        "uptime": f"{int(time.time() - start)}s",
-        "python_version": sys.version,
+    payload: dict[str, Any] = {
+        "status": "healthy" if token_valid else "degraded",
+        "tokenOk": token_valid,
+        "environment": environment,
+        "runtime": {"name": "python", "version": __version__},
+        "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    if error is not None:
+        payload["error"] = error
+    return payload
 
 
 def create_health_endpoint(mpesa_client: Mpesa) -> Callable[[], dict[str, Any]]:
     """Synchronous health probe for :class:`daraja.Mpesa`.
 
     Uses the client's public ``check_token()`` accessor (never touches
-    ``_token_manager``) and reports ``token_ok=False`` when the token endpoint
+    ``_token_manager``) and reports ``tokenOk=False`` when the token endpoint
     is unreachable.
     """
 
@@ -52,7 +50,7 @@ def create_health_endpoint(mpesa_client: Mpesa) -> Callable[[], dict[str, Any]]:
                 "create_health_endpoint requires a sync Mpesa; use "
                 "create_async_health_endpoint for AsyncMpesa."
             )
-        return _payload(bool(probe))
+        return build_health_payload(bool(probe), mpesa_client.environment)
 
     return health
 
@@ -67,7 +65,7 @@ def create_async_health_endpoint(
     """
 
     async def health() -> dict[str, Any]:
-        token_ok = await mpesa_client.check_token()
-        return _payload(token_ok)
+        token_valid = await mpesa_client.check_token()
+        return build_health_payload(bool(token_valid), mpesa_client.environment)
 
     return health

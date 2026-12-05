@@ -431,6 +431,7 @@ class TestEncryptedTokenStore:
         with pytest.raises(InvalidTag):
             decryptor.update(bytes.fromhex(rewritten["token"])) + decryptor.finalize()
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
     def test_migration_keeps_a_v1_backup(self, tmp_path):
         file_path = tmp_path / "token.json"
         expires_at = datetime.now() + timedelta(hours=1)
@@ -473,6 +474,7 @@ class TestEncryptedTokenStore:
         assert file_path.read_text() == original
         assert not (tmp_path / "token.json.v1.bak").exists()
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
     def test_save_creates_the_file_owner_only_without_chmod(self, tmp_path, monkeypatch):
         # The file must be owner-only from creation; needing a follow-up chmod is
         # what left a window where a permissive umask made it readable.

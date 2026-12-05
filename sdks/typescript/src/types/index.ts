@@ -21,6 +21,19 @@ export interface Tracer {
   startSpan(name: string, attributes?: Record<string, string>): TelemetrySpan;
 }
 
+/**
+ * Internal SDK callback-authenticity policy.
+ *
+ * These values are supplied by the integrator. They are not a claim about a
+ * provider-native signature scheme: the header name, check value, and algorithm
+ * are whatever the integrator has agreed with the callback sender.
+ */
+export interface WebhookAuthenticityPolicy {
+  secret: string;
+  header: string;
+  algorithm: string;
+}
+
 export interface MpesaConfig {
   consumerKey: string;
   consumerSecret: string;
@@ -29,7 +42,25 @@ export interface MpesaConfig {
   initiatorName?: string;
   passkey?: string;
   securityCredential?: string;
+  /**
+   * Bill Manager authentication key. Bill Manager authenticates with an
+   * `appKey` header on every request (not the OAuth bearer flow). Required only
+   * when using `billManager`; a missing key fails before any network attempt.
+   */
+  billManagerAppKey?: string;
+  /** Enable the internal callback-authenticity gate. Defaults to `true`. */
+  verifyWebhookSignature?: boolean;
+  webhookSecret?: string;
+  webhookHeader?: string;
+  webhookAlgorithm?: string;
   retryConfig?: RetryConfig;
+  /**
+   * Additive safety opt-in for money-moving POST retries. Defaults to `false`.
+   * Even when enabled, retries are limited to operations in `retryAllowlist`
+   * and remain subject to the operation's own dedupe identifier.
+   */
+  retryMoneyMovingPosts?: boolean;
+  retryAllowlist?: Partial<RetryAllowlistConfig>;
   timeout?: number;
   logging?: LoggingHook;
   logger?: Logger;
@@ -41,6 +72,13 @@ export interface MpesaConfig {
   tracer?: Tracer;
   sharedTokenCache?: import("../utils/token-cache.js").SharedTokenCache;
   redisUrl?: string;
+  /**
+   * Explicit opt-in to continue with the Redis token cache disabled when it
+   * cannot initialize (FR-25, AC-30). Receives the init error for logging.
+   * Without this hook a `redisUrl` that cannot connect fails fast on first use
+   * instead of silently falling back to per-process tokens.
+   */
+  redisCacheOnInitError?: (error: Error) => void;
 }
 
 export type ResolvedConfig = MpesaConfig & {
@@ -50,6 +88,8 @@ export type ResolvedConfig = MpesaConfig & {
   passkey: string;
   securityCredential: string;
   retryConfig: RetryConfig;
+  retryMoneyMovingPosts: boolean;
+  retryAllowlist: RetryAllowlistConfig;
   timeout: number;
   logging: LoggingHook;
   logger: Logger;
@@ -61,6 +101,14 @@ export interface RetryConfig {
   maxRetries: number;
   baseDelayMs: number;
   maxDelayMs: number;
+}
+
+/**
+ * Explicit retry opt-in. B2C is the only operation approved by `D-02`; its
+ * retries are keyed by the merchant-generated `OriginatorConversationID`.
+ */
+export interface RetryAllowlistConfig {
+  operations: readonly string[];
 }
 
 export interface Logger {
@@ -243,7 +291,7 @@ export interface C2BValidationResponse {
 export type B2CCommandID = "SalaryPayment" | "BusinessPayment" | "PromotionPayment";
 
 export interface B2CRequest {
-  OriginatorConversationID?: string;
+  OriginatorConversationID: string;
   InitiatorName?: string;
   SecurityCredential?: string;
   CommandID: B2CCommandID;
@@ -452,6 +500,26 @@ export interface IMSIResponse {
   lastSwapDate?: string;
   msisdnRegistrationDate?: string;
   customerNumber: string;
+}
+
+/**
+ * Repository-derived IMSI V2 request (`/imsi-lookup/v1/checkATI`).
+ *
+ * Distinct from the V1 age/swap flow: the V2 operation is keyed by customer
+ * number only and returns a hashed IMSI.
+ */
+export interface IMSIV2Request {
+  customerNumber: string;
+}
+
+/**
+ * Repository-derived hashed-only IMSI V2 response.
+ *
+ * Intentionally narrow: it carries no V1 age, swap, or registration-date
+ * fields, so V1 and V2 surfaces cannot be confused.
+ */
+export interface IMSIV2Response {
+  hashedImsi: string;
 }
 
 // ============================================================
@@ -918,7 +986,8 @@ export interface B2BExpressResponse {
 }
 
 export interface B2BExpressCallbackPayload {
-  resultCode: string;
+  /** Scalar result code. String and numeric zero are both treated as success. */
+  resultCode: string | number | boolean;
   resultDesc: string;
   amount: string;
   requestId: string;

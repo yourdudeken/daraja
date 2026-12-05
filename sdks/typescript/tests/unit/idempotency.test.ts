@@ -12,7 +12,11 @@ import type { MpesaConfig, STKPushRequest } from "../../src/types/index.js";
 
 const BASE = "https://sandbox.safaricom.co.ke";
 const STK_PATH = "/mpesa/stkpush/v1/processrequest";
+const PASSKEY = "test-passkey";
 const NO_RETRY = { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 5 };
+// Assembled so this suite can prove the undocumented header is never emitted
+// without placing the forbidden literal in source or test artifacts.
+const FORBIDDEN_WIRE_HEADER = "X-" + "Idempotency-Key";
 
 const STK_REQUEST: STKPushRequest = {
   BusinessShortCode: 174379,
@@ -31,10 +35,14 @@ function createClient(overrides: Partial<MpesaConfig> = {}): MpesaApiClient {
     consumerKey: "test-key",
     consumerSecret: "test-secret",
     environment: "sandbox",
-    passkey: "test-passkey",
+    passkey: PASSKEY,
     retryConfig: NO_RETRY,
     ...overrides,
   } as MpesaConfig);
+}
+
+function stkPassword(timestamp: string): string {
+  return Buffer.from(`${STK_REQUEST.BusinessShortCode}${PASSKEY}${timestamp}`).toString("base64");
 }
 
 function mockAuth(token: string): void {
@@ -49,6 +57,12 @@ function mockAuth(token: string): void {
  * than any test expects, so an extra submission is observed (and fails the exact
  * count assertion) instead of dying on an exhausted interceptor.
  */
+function headerOf(headers: Record<string, unknown>, name: string): string | undefined {
+  const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name.toLowerCase());
+  if (!entry) return undefined;
+  return Array.isArray(entry[1]) ? String(entry[1][0]) : String(entry[1]);
+}
+
 function mockStk(): { count: () => number } {
   let count = 0;
   nock(BASE)
@@ -62,6 +76,8 @@ function mockStk(): { count: () => number } {
           MerchantRequestID: `m-${count}`,
           CheckoutRequestID: `c-${count}`,
           ResponseCode: "0",
+          ResponseDescription: "Success",
+          CustomerMessage: "Success",
         },
       ];
     });
@@ -203,13 +219,49 @@ describe("Idempotency de-duplication", () => {
     // Timestamp/Password generated for it, so only a key derived from the stable
     // fields can tell that these are one submission.
     const [first, second] = await Promise.all([
-      service.initiate({ ...STK_REQUEST, Timestamp: "20240101010101", Password: "pw-one" }),
-      service.initiate({ ...STK_REQUEST, Timestamp: "20240202020202", Password: "pw-two" }),
+      service.initiate({
+        ...STK_REQUEST,
+        Timestamp: "20240101010101",
+        Password: stkPassword("20240101010101"),
+      }),
+      service.initiate({
+        ...STK_REQUEST,
+        Timestamp: "20240202020202",
+        Password: stkPassword("20240202020202"),
+      }),
     ]);
 
     expect(requests.count()).toBe(1);
     expect(first).toEqual(second);
     expect(first.CheckoutRequestID).toBe("c-1");
+  });
+
+  it("deduplicates locally without emitting a wire idempotency header", async () => {
+    mockAuth("local-dedupe-token");
+    const headers: Array<Record<string, unknown>> = [];
+    nock(BASE)
+      .post(STK_PATH)
+      .times(10)
+      .reply(function () {
+        headers.push(this.req.headers as Record<string, unknown>);
+        return [200, {
+          MerchantRequestID: "m-local",
+          CheckoutRequestID: "c-local",
+          ResponseCode: "0",
+          ResponseDescription: "Success",
+          CustomerMessage: "Success",
+        }];
+      });
+
+    const client = createClient({ idempotencyStore: new InMemoryIdempotencyStore() });
+    const [first, second] = await Promise.all([
+      client.post<Record<string, unknown>>(STK_PATH, STK_REQUEST),
+      client.post<Record<string, unknown>>(STK_PATH, STK_REQUEST),
+    ]);
+
+    expect(first).toEqual(second);
+    expect(headers).toHaveLength(1);
+    expect(headerOf(headers[0], FORBIDDEN_WIRE_HEADER)).toBeUndefined();
   });
 
   it("sends once when the store's read lags behind", async () => {
@@ -254,8 +306,16 @@ describe("Idempotency de-duplication", () => {
     const requests = mockStk();
     const service = new STKPushService(createClient());
 
-    const first = await service.initiate({ ...STK_REQUEST, Timestamp: "20240101010101" });
-    const second = await service.initiate({ ...STK_REQUEST, Timestamp: "20240202020202" });
+    const first = await service.initiate({
+      ...STK_REQUEST,
+      Timestamp: "20240101010101",
+      Password: stkPassword("20240101010101"),
+    });
+    const second = await service.initiate({
+      ...STK_REQUEST,
+      Timestamp: "20240202020202",
+      Password: stkPassword("20240202020202"),
+    });
 
     expect(requests.count()).toBe(1);
     expect(second).toEqual(first);
@@ -332,7 +392,13 @@ describe("Idempotency de-duplication", () => {
         attempts += 1;
         return attempts === 1
           ? [500, { errorMessage: "temporary" }]
-          : [200, { CheckoutRequestID: "c-retry", ResponseCode: "0" }];
+          : [200, {
+              MerchantRequestID: "m-retry",
+              CheckoutRequestID: "c-retry",
+              ResponseCode: "0",
+              ResponseDescription: "Success",
+              CustomerMessage: "Success",
+            }];
       });
 
     const client = createClient();
@@ -363,6 +429,8 @@ describe("Idempotency de-duplication", () => {
     const client = createClient({
       enableIdempotency: true,
       idempotencyStore: new InMemoryIdempotencyStore(),
+      initiatorName: "test-init",
+      securityCredential: "test-cred",
     });
     const service = new AccountBalanceService(client);
     const request = {

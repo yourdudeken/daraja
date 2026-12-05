@@ -2,7 +2,7 @@
 
 > **Status:**  Verified against the sandbox in (Python, TypeScript).
 
-Queries the status of a previously initiated M-Pesa transaction. You can look up by `TransactionID` or `OriginalConversationID`.
+Queries the status of a previously initiated M-Pesa transaction. Look up by exactly one of `TransactionID` or `OriginalConversationID`.
 
 ## Endpoint
 
@@ -15,8 +15,8 @@ Queries the status of a previously initiated M-Pesa transaction. You can look up
 | `Initiator` | string | auto | Username of the initiator. Auto-filled from SDK config if omitted. |
 | `SecurityCredential` | string | auto | Encrypted security credential. Auto-generated from `initiatorPassword` if omitted. |
 | `CommandID` | `"TransactionStatusQuery"` | yes | Fixed value |
-| `TransactionID` | string? | no | M-Pesa transaction ID to query |
-| `OriginalConversationID` | string? | no | Conversation ID from the original request |
+| `TransactionID` | string? | exactly one of the two | M-Pesa transaction ID to query |
+| `OriginalConversationID` | string? | exactly one of the two | Conversation ID from the original request |
 | `PartyA` | int | yes | Organization short code |
 | `IdentifierType` | int | no | Identifier type. Default: `4` (organization) |
 | `ResultURL` | string | yes | HTTPS URL for result callback |
@@ -77,7 +77,7 @@ const response = await mpesa.transactionStatus.query({
 
 ## Notes
 
-- `Initiator` and `SecurityCredential` are auto-filled from the SDK configuration when omitted.
+- `Initiator` and `SecurityCredential` are auto-filled from the SDK configuration when omitted; request values take precedence. TypeScript fails before HTTP with a field-only `ValidationError` if either value is absent from both the request and resolved config.
 - The status is delivered asynchronously via the `ResultURL` callback.
-- Provide either `TransactionID` or `OriginalConversationID` — at least one is required to identify the transaction.
+- Provide exactly one of `TransactionID` or `OriginalConversationID` to identify the transaction. Supplying neither, supplying both, or supplying only blank values fails before any HTTP attempt in Python, TypeScript, and MCP. Only the chosen identifier is serialized; an omitted or blank identifier is never sent as an empty string.
 - `IdentifierType` defaults to `4` (organization short code).

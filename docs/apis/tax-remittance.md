@@ -4,6 +4,13 @@
 
 Remits tax payments to the Kenya Revenue Authority (KRA) via M-Pesa. Uses a dedicated endpoint with `CommandID` set to `PayTaxToKRA`.
 
+> **MCP exposure:** The `tax_remittance` MCP tool is sandbox-only and fail-closed
+> under `D-05`. The official sandbox documentation records constraints but
+> conflicts on aliases and requiredness, so the MCP adapter deliberately
+> declares no request fields, validates no aliases, and sends no SDK call. It is
+> absent from every production tool list. The Python and TypeScript SDK request
+> shapes below remain repository/SDK contracts, not a new MCP field set.
+
 ## Endpoint
 
 `POST /mpesa/b2b/v1/remittax`

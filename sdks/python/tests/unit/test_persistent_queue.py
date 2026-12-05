@@ -7,6 +7,7 @@ and lose events.
 """
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -29,6 +30,9 @@ class RecordingManager:
     def emit(self, event_type: str, payload: object) -> None:
         with self._lock:
             self.received.append((event_type, payload))
+
+    def dispatch_verified_event(self, event_type: str, payload: object) -> None:
+        self.emit(event_type, payload)
 
     def count(self) -> int:
         with self._lock:
@@ -60,6 +64,9 @@ class RecordingLogger:
 class AlwaysFailingManager:
     def emit(self, event_type: str, payload: object) -> None:
         raise RuntimeError("boom")
+
+    def dispatch_verified_event(self, event_type: str, payload: object) -> None:
+        self.emit(event_type, payload)
 
 
 def _wait_until(predicate, timeout: float = 15.0) -> bool:
@@ -255,6 +262,9 @@ class BlockingManager:
         self.started.set()
         self.release.wait(10)
 
+    def dispatch_verified_event(self, event_type: str, payload: object) -> None:
+        self.emit(event_type, payload)
+
 
 class TestQueueBoundsAndRetention:
     def test_queue_bound_archives_overflow_to_dlq(self, tmp_path):
@@ -357,6 +367,9 @@ class FailOnceManager:
             self.delivered.append(event_type)
             self.times.setdefault(event_type, time.monotonic())
 
+    def dispatch_verified_event(self, event_type: str, payload: object) -> None:
+        self.emit(event_type, payload)
+
 
 class TestTimestampScheduling:
     def test_due_later_item_does_not_block_an_earlier_due_item(self, tmp_path):
@@ -395,6 +408,9 @@ class TestHandlerReentrancy:
                     self.queue.enqueue("second", {"ok": True})
                 with lock:
                     received.append(event_type)
+
+            def dispatch_verified_event(self, event_type: str, payload: object) -> None:
+                self.emit(event_type, payload)
 
         manager = ReentrantManager()
         queue = PersistentWebhookRetryQueue(
@@ -553,6 +569,7 @@ class TestSchemaVersioning:
 class TestQueueFilePermissions:
     """The queue file holds customer payloads, so it must not be world-readable."""
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
     def test_new_queue_file_is_owner_only(self, tmp_path):
         path = tmp_path / "queue.db"
         queue = PersistentWebhookRetryQueue(RecordingManager(), db_path=str(path))
@@ -561,6 +578,7 @@ class TestQueueFilePermissions:
         assert path.stat().st_mode & 0o777 == 0o600
         queue.close()
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
     def test_existing_permissive_file_is_tightened(self, tmp_path):
         path = tmp_path / "queue.db"
         path.write_bytes(b"")

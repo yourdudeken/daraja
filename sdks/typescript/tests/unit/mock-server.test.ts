@@ -108,6 +108,7 @@ describe("Mock Server Tests (nock)", () => {
     const result = await createClient().post<Record<string, unknown>>(
       "/mpesa/b2c/v3/paymentrequest",
       {
+        OriginatorConversationID: "test-originator",
         InitiatorName: "test-init",
         SecurityCredential: "test-cred",
         CommandID: "BusinessPayment",
@@ -152,12 +153,17 @@ describe("Mock Server Tests (nock)", () => {
     expect(result.ResponseCode).toBe("0");
   });
 
-  it("should not retry a POST that carries no idempotency key", async () => {
+  it("should not retry a money-moving POST by default or emit a wire idempotency header", async () => {
     mockAuth("no-retry-token");
+    const headers: Array<Record<string, unknown>> = [];
+    const forbiddenWireHeader = "X-" + "Idempotency-Key";
 
     nock(BASE)
       .post("/mpesa/stkpush/v1/processrequest")
-      .reply(500, { errorMessage: "Server Error" });
+      .reply(function () {
+        headers.push(this.req.headers as Record<string, unknown>);
+        return [500, { errorMessage: "Server Error" }];
+      });
     nock(BASE)
       .post("/mpesa/stkpush/v1/processrequest")
       .reply(200, {
@@ -170,9 +176,8 @@ describe("Mock Server Tests (nock)", () => {
       consumerSecret: "test-secret",
       environment: "sandbox",
       passkey: "test-passkey",
-      // Without idempotency there is no X-Idempotency-Key, so replaying the
-      // payment cannot be made safe and the POST is attempted exactly once.
-      enableIdempotency: false,
+      // Money-moving POST retries are off by default. Local dedupe may still be
+      // enabled; it is never converted into a provider-visible replay guarantee.
       retryConfig: { maxRetries: 2, baseDelayMs: 10, maxDelayMs: 50 },
     } as MpesaConfig);
 
@@ -180,8 +185,12 @@ describe("Mock Server Tests (nock)", () => {
       client.post("/mpesa/stkpush/v1/processrequest", { Amount: 100 }),
     ).rejects.toThrow();
 
-    // The remaining success interceptor must be unused: a key-less POST is not retried.
+    // The remaining success interceptor must be unused: the POST is not retried.
     expect(nock.pendingMocks()).toHaveLength(1);
+    expect(headers).toHaveLength(1);
+    expect(
+      Object.keys(headers[0]).some((name) => name.toLowerCase() === forbiddenWireHeader.toLowerCase()),
+    ).toBe(false);
   });
 
   it("should fail after max retries exceeded", async () => {

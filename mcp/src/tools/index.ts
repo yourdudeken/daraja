@@ -22,12 +22,14 @@ import { ratibaTool } from "./ratiba.js";
 import { taxRemittanceTool } from "./tax-remittance.js";
 import { b2cHakikishaTool } from "./b2c-hakikisha.js";
 import { c2bHakikishaTool } from "./c2b-hakikisha.js";
+import type { JsonSchemaProperty, JsonSchemaVariant } from "./validate.js";
 
 export interface Tool {
   name: string;
   description: string;
-  inputSchema: Record<string, unknown>;
+  inputSchema: Record<string, JsonSchemaProperty>;
   required?: string[];
+  inputSchemaVariants?: readonly JsonSchemaVariant[];
   handler: (input: Record<string, unknown>, client: Mpesa) => Promise<unknown>;
 }
 
@@ -54,7 +56,52 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /** Tools that are only meaningful against the M-Pesa sandbox. */
-export const SANDBOX_ONLY_TOOLS: ReadonlySet<string> = new Set(["c2b_simulate"]);
+export const SANDBOX_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  "c2b_simulate",
+  "tax_remittance",
+  "iot_sim",
+]);
+
+/**
+ * FR-31 / AC-36: production must exclude `tax_remittance` and *every* IoT tool.
+ * The check is structural (not only registry-driven) so a future IoT adapter is
+ * excluded by default even if it is added to the registry without updating
+ * `SANDBOX_ONLY_TOOLS`, and an operator allowlist can never re-enable it.
+ */
+export function isProductionExcluded(name: string): boolean {
+  if (SANDBOX_ONLY_TOOLS.has(name)) return true;
+  // Normalize before matching so case and separator variants
+  // (`TAX_REMITTANCE`, `taxRemittance`, `custom_tax_remittance`) cannot slip
+  // past the structural exclusion. IoT is token-boundary matched so an
+  // unrelated name containing "iot" as a substring is not misclassified.
+  const normalized = name.toLowerCase();
+  if (normalized.replace(/[-_]/g, "").includes("taxremittance")) return true;
+  return /(^|[^a-z0-9])iot([^a-z0-9]|$)/.test(normalized);
+}
+
+/** Tools that submit, reverse, schedule, or administer money movement. */
+export const MONEY_TOOLS: ReadonlySet<string> = new Set([
+  "stk_push",
+  "c2b_simulate",
+  "b2c_payment",
+  "b2b_payment",
+  "reversal",
+  "b2b_express",
+  "bill_manager",
+  "ratiba",
+  "tax_remittance",
+]);
+
+/**
+ * Production mutators that require human confirmation or dry-run. This extends
+ * the money-moving set with callback/admin mutations: rewriting the C2B
+ * validation/confirmation URLs redirects where money notifications are sent, so
+ * an agent must not do it unilaterally in production even though no funds move.
+ */
+export const PRIVILEGED_TOOLS: ReadonlySet<string> = new Set([
+  ...MONEY_TOOLS,
+  "c2b_register_url",
+]);
 
 export function applyToolPolicy(
   tools: Tool[],
@@ -68,7 +115,7 @@ export function applyToolPolicy(
   return tools.filter((tool) => {
     // Sandbox-only helpers are not registered against production, regardless
     // of any allowlist.
-    if (production && SANDBOX_ONLY_TOOLS.has(tool.name)) return false;
+    if (production && isProductionExcluded(tool.name)) return false;
     if (policy?.allowedTools && !policy.allowedTools.includes(tool.name)) return false;
     if (policy?.readOnly && !READ_ONLY_TOOLS.has(tool.name)) return false;
     return true;

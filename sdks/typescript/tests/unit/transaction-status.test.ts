@@ -52,6 +52,9 @@ describe("TransactionStatusService", () => {
       );
 
       expect(client.post).toHaveBeenCalledTimes(1);
+      const payload = vi.mocked(client.post).mock.calls[0][1] as Record<string, unknown>;
+      expect(payload.OriginalConversationID).toBe("7071-4170-a0e5-8345632bad442144258");
+      expect(payload).not.toHaveProperty("TransactionID");
     });
 
     it("should allow a request with only TransactionID", async () => {
@@ -61,13 +64,58 @@ describe("TransactionStatusService", () => {
       await service.query(baseRequest({ TransactionID: "NEF61H8J60" }));
 
       expect(client.post).toHaveBeenCalledTimes(1);
+      const payload = vi.mocked(client.post).mock.calls[0][1] as Record<string, unknown>;
+      expect(payload.TransactionID).toBe("NEF61H8J60");
+      expect(payload).not.toHaveProperty("OriginalConversationID");
+    });
+
+    it("should omit a blank identifier instead of sending an empty string", async () => {
+      const client = createFakeClient();
+      const service = new TransactionStatusService(client);
+
+      await service.query(
+        baseRequest({ TransactionID: "   ", OriginalConversationID: "OC-1" }),
+      );
+
+      const payload = vi.mocked(client.post).mock.calls[0][1] as Record<string, unknown>;
+      expect(payload.OriginalConversationID).toBe("OC-1");
+      expect(payload).not.toHaveProperty("TransactionID");
     });
 
     it("should reject a request with neither TransactionID nor OriginalConversationID", async () => {
       const client = createFakeClient();
       const service = new TransactionStatusService(client);
 
-      await expect(service.query(baseRequest())).rejects.toThrow(ValidationError);
+      await expect(service.query(baseRequest())).rejects.toThrow(
+        "Either TransactionID or OriginalConversationID is required",
+      );
+
+      expect(client.post).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { TransactionID: "" },
+      { TransactionID: "   " },
+      { OriginalConversationID: "" },
+      { TransactionID: "", OriginalConversationID: "   " },
+    ])("should reject blank-only identifiers before HTTP: %o", async (identifiers) => {
+      const client = createFakeClient();
+      const service = new TransactionStatusService(client);
+
+      await expect(service.query(baseRequest(identifiers))).rejects.toThrow(
+        ValidationError,
+      );
+
+      expect(client.post).not.toHaveBeenCalled();
+    });
+
+    it("should reject a request with both identifiers before HTTP", async () => {
+      const client = createFakeClient();
+      const service = new TransactionStatusService(client);
+
+      await expect(
+        service.query(baseRequest({ TransactionID: "T1", OriginalConversationID: "OC1" })),
+      ).rejects.toThrow(ValidationError);
 
       expect(client.post).not.toHaveBeenCalled();
     });

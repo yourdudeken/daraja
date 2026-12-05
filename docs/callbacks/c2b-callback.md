@@ -121,12 +121,11 @@ const reject = mpesa.webhooks.createC2BValidationResponse(false);
 
 The `C2BValidationRequest` type has all fields from the payload: `TransactionType`, `TransID`, `TransTime`, `TransAmount`, `BusinessShortCode`, `BillRefNumber`, `InvoiceNumber`, `OrgAccountBalance`, `ThirdPartyTransID`, `MSISDN`, `FirstName`, `MiddleName`, `LastName`.
 
-## Signature Verification
+## Callback authenticity
 
-```python
-# Python
-manager.verify_signature(payload_body, signature_header, secret)
-
-# TypeScript
-mpesa.webhooks.verifySignature(payloadBody, signatureHeader, secret)
-```
+Verification is an internal SDK policy enabled by default. Configure an explicit
+secret, check-value header, and algorithm; middleware verifies the check value
+over the raw request bytes and rejects missing or mismatched inputs with `401`
+before any handler runs. See [STK callback authenticity](stk-callback.md#callback-authenticity)
+for the configuration pattern. The low-level `verify_signature` /
+`verifySignature` helpers remain available for explicit checks.

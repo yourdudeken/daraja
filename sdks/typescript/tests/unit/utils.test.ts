@@ -17,6 +17,7 @@ import { join } from "node:path";
 import {
   generateTimestamp,
   generatePassword,
+  generateSecurityCredential,
   maskSensitiveData,
   isPhoneNumberValid,
   formatPhoneNumber,
@@ -68,6 +69,10 @@ import {
 } from "../../src/utils/tracing.js";
 import { MpesaApiClient } from "../../src/client/client.js";
 
+// POSIX mode bits and unprivileged symlinks are not portable to Windows; CI
+// still exercises these checks on Linux, where the contracts are meaningful.
+const posixIt = it.skipIf(process.platform === "win32");
+
 describe("Utils", () => {
   describe("generateTimestamp", () => {
     it("should generate a 14-digit timestamp", () => {
@@ -85,15 +90,15 @@ describe("Utils", () => {
   });
 
   describe("maskSensitiveData", () => {
-    it("should mask sensitive fields", () => {
+    it("should fully redact sensitive fields via the shared policy", () => {
       const data = {
         consumerKey: "abc12345",
         Password: "secretpassword",
         otherField: "visible",
       };
       const masked = maskSensitiveData(data);
-      expect(masked.consumerKey).toMatch(/^abc1/);
-      expect(masked.consumerKey).toContain("****");
+      expect(masked.consumerKey).toBe("[REDACTED]");
+      expect(masked.Password).toBe("[REDACTED]");
       expect(masked.otherField).toBe("visible");
     });
   });
@@ -196,14 +201,24 @@ describe("RedisTokenCache", () => {
     );
   });
 
-  it("returns null when redis is unavailable", async () => {
+  it("fails fast by default when redis cannot initialize", async () => {
     const cache = new RedisTokenCache("redis://localhost:1");
-    // Wait for init to fail
-    await new Promise((r) => setTimeout(r, 50));
+    await expect(cache.get("key")).rejects.toBeInstanceOf(Error);
+    await expect(cache.set("key", "token", 60)).rejects.toBeInstanceOf(Error);
+    await cache.disconnect();
+  });
+
+  it("continues cache-disabled only with an explicit init-error hook", async () => {
+    const errors: Error[] = [];
+    const cache = new RedisTokenCache("redis://localhost:1", {
+      onInitError: (error) => errors.push(error),
+    });
+
     expect(await cache.get("key")).toBeNull();
     expect(await cache.getEntry("key")).toBeNull();
     await cache.set("key", "token", 60);
     await cache.del("key");
+    expect(errors.length).toBe(1);
     await cache.disconnect();
   });
 
@@ -338,7 +353,7 @@ describe("EncryptedTokenStore", () => {
     }).toThrow();
   });
 
-  it("keeps a v1 backup when migrating", () => {
+  posixIt("keeps a v1 backup when migrating", () => {
     const filePath = join(dir, "token.json");
     writeLegacyFile(filePath, "legacy-token", new Date(Date.now() + 3600_000), "secret-key");
     const original = readFileSync(filePath, "utf8");
@@ -379,7 +394,7 @@ describe("EncryptedTokenStore", () => {
     expect(readFileSync(backupPath, "utf8")).toBe("previous backup");
   });
 
-  it("still migrates when the backup write fails with EEXIST", () => {
+  posixIt("still migrates when the backup write fails with EEXIST", () => {
     const filePath = join(dir, "token.json");
     writeLegacyFile(filePath, "legacy-token", new Date(Date.now() + 3600_000), "secret-key");
     // A dangling symlink is invisible to existsSync but makes the exclusive
@@ -416,7 +431,7 @@ describe("EncryptedTokenStore", () => {
     expect(store.load()).toBeNull();
   });
 
-  it("replaces the token file instead of rewriting it in place", () => {
+  posixIt("replaces the token file instead of rewriting it in place", () => {
     const filePath = join(dir, "token.json");
     const store = new EncryptedTokenStore({ filePath, encryptionKey: "secret-key" });
     const expiresAt = new Date(Date.now() + 3600_000);
@@ -439,24 +454,35 @@ describe("EncryptedTokenStore", () => {
 });
 
 describe("createHealthCheck", () => {
-  it("returns healthy when token acquisition succeeds", async () => {
+  it("returns canonical healthy payload when token acquisition succeeds", async () => {
     const client = {
       getAccessToken: vi.fn().mockResolvedValue("token"),
+      getConfig: () => ({ environment: "sandbox" }),
     } as unknown as MpesaApiClient;
     const result = await createHealthCheck(client);
     expect(result.status).toBe("healthy");
     expect(result.tokenOk).toBe(true);
-    expect(result.version).toBeDefined();
-    expect(result.timestamp).toBeDefined();
+    expect(result.environment).toBe("sandbox");
+    expect(result.runtime).toEqual({ name: "node", version: expect.any(String) });
+    expect(typeof result.checkedAt).toBe("string");
+    expect(Object.keys(result).sort()).toEqual([
+      "checkedAt",
+      "environment",
+      "runtime",
+      "status",
+      "tokenOk",
+    ]);
   });
 
   it("returns degraded when token acquisition fails", async () => {
     const client = {
       getAccessToken: vi.fn().mockRejectedValue(new Error("auth failed")),
+      getConfig: () => ({ environment: "production" }),
     } as unknown as MpesaApiClient;
     const result = await createHealthCheck(client);
     expect(result.status).toBe("degraded");
     expect(result.tokenOk).toBe(false);
+    expect(result.environment).toBe("production");
   });
 });
 
@@ -761,6 +787,24 @@ describe("getCertificate", () => {
   it("returns production certificate", () => {
     const cert = getCertificate("production");
     expect(cert).toContain("BEGIN CERTIFICATE");
+  });
+});
+
+describe("generateSecurityCredential", () => {
+  it("fails fast on the expired vendored certificates (FR-23/AC-28)", () => {
+    // The bundled certificates are expired; generating a credential must throw
+    // with an actionable message instead of emitting an unusable value.
+    for (const environment of ["sandbox", "production"] as const) {
+      expect(() =>
+        generateSecurityCredential("Safaricom123!!", getCertificate(environment)),
+      ).toThrow(ValidationError);
+      expect(() =>
+        generateSecurityCredential("Safaricom123!!", getCertificate(environment)),
+      ).toThrow(/expired/);
+      expect(() =>
+        generateSecurityCredential("Safaricom123!!", getCertificate(environment)),
+      ).toThrow(/docs\/security\/certificate-provenance\.md/);
+    }
   });
 });
 

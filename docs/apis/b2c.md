@@ -12,7 +12,7 @@ Disburses funds from a business account to a customer's M-Pesa wallet (e.g. sala
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `OriginatorConversationID` | string | no | Unique ID for the conversation. Auto-generated if omitted. |
+| `OriginatorConversationID` | string | yes | Merchant-generated unique ID for the conversation. Required before HTTP, serialized verbatim, and never auto-generated or dropped. |
 | `InitiatorName` | string | auto | Username of the initiator. Auto-filled from SDK config if omitted. |
 | `SecurityCredential` | string | auto | Encrypted security credential. Auto-generated from `initiatorPassword` if omitted. |
 | `CommandID` | `"SalaryPayment"` \| `"BusinessPayment"` \| `"PromotionPayment"` | yes | Type of payment |
@@ -45,6 +45,7 @@ mpesa = Mpesa({
     "initiator_password": "...",
 })
 response = mpesa.b2c(B2CRequest(
+    OriginatorConversationID="merchant-generated-b2c-id",
     InitiatorName="testapi",
     SecurityCredential="",
     CommandID="BusinessPayment",
@@ -67,6 +68,7 @@ const mpesa = new Mpesa({
   initiatorPassword: "...",
 });
 const response = await mpesa.b2c.send({
+  OriginatorConversationID: "merchant-generated-b2c-id",
   CommandID: "BusinessPayment",
   Amount: 5000,
   PartyA: 174379,
@@ -79,8 +81,9 @@ const response = await mpesa.b2c.send({
 
 ## Notes
 
-- `InitiatorName` and `SecurityCredential` are auto-filled from the SDK configuration when omitted.
+- `OriginatorConversationID` is merchant-generated and required; missing or blank values fail before HTTP, and the supplied value is serialized exactly once. The SDK never auto-generates or drops it.
+- `InitiatorName` and `SecurityCredential` are auto-filled from the SDK configuration when omitted; request values take precedence. TypeScript fails before HTTP with a field-only `ValidationError` if either value is absent from both the request and resolved config.
 - The actual transaction result is delivered asynchronously via the `ResultURL` callback as an `MpesaResult` payload.
-- `QueueTimeOutURL` is called if the transaction times out before completion.
+- `QueueTimeOutURL` is the canonical request field and is called if the transaction times out before completion. Callback `ReferenceItem.Key` values named `QueueTimeoutURL` are reference data only and are not a request alias.
 - This API requires an initiator account with B2C permissions enabled on the M-Pesa portal.
 - `CommandID` determines the payment type: `SalaryPayment` for salaries, `BusinessPayment` for general business disbursements, `PromotionPayment` for marketing promotions.

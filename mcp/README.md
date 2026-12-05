@@ -18,7 +18,10 @@ All HTTP endpoints are versioned under `/api/v1`.
 ## Installation
 
 ```bash
-npm install
+# Build the workspace SDK first (mcp links to ../sdks/typescript)
+npm --prefix ../sdks/typescript ci
+npm --prefix ../sdks/typescript run build
+npm ci
 npm run build
 ```
 
@@ -91,25 +94,23 @@ boundary. The compose file publishes the port on the host's loopback interface
 (`127.0.0.1:3999`) by default; change it to `"${MCP_PORT:-3999}:3999"` to
 expose all host interfaces (keep `MCP_AUTH_REQUIRED=true` in that case).
 
-The MCP depends on the **published** `daraja-sdk-ts` package from the npm
-registry — the exact version is pinned in
-[`package.json`](package.json) (and locked in `package-lock.json`), both
-locally and in the Docker image. SDK changes are adopted deliberately by
-bumping the pinned version in `mcp/package.json`, rather than coupling MCP
-development to the SDK source tree.
+The MCP consumes the **workspace** `daraja-sdk-ts` package through a local
+`file:../sdks/typescript` dependency. `mcp/package.json` and
+`mcp/package-lock.json` link to the repository source; the SDK must be built
+before MCP install or typechecking because its package exports point at the
+generated `dist/` directory. No published SDK version is used.
 
 The release workflow ([`.github/workflows/release.yml`](../../.github/workflows/release.yml))
 builds and pushes the image to Docker Hub whenever the version in
 [`package.json`](package.json) changes, tagging it `daraja-mcp:<version>` and
-`daraja-mcp:latest`. The image is built with `npm ci` from the committed
-lockfile, so it always contains the exact SDK version pinned there. It
+`daraja-mcp:latest`. The build context is the repository root so the Dockerfile
+can build the SDK and install the MCP from both committed lockfiles. It
 requires the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets.
 
-For local image builds, the pinned (already published) SDK version is fetched
-from the npm registry — the image never uses the local SDK source:
+For local image builds, run from the repository root:
 
 ```bash
-docker build -t daraja-mcp ./mcp
+docker build -f mcp/Dockerfile -t daraja-mcp .
 ```
 
 ## Environment Variables
@@ -212,19 +213,27 @@ Each tool wraps the corresponding `daraja-sdk-ts` service method:
 | `b2b_express` | `mpesa.b2bExpress.send()` | B2B Express USSD push |
 | `bill_manager` | `mpesa.billManager.*()` | Bill Manager operations |
 | `ratiba` | `mpesa.ratiba.createStandingOrder()` | Create standing orders |
-| `tax_remittance` | `mpesa.taxRemittance.remit()` | Remit tax to KRA |
+| `tax_remittance` | *(none in this build)* | Fail-closed sandbox-only placeholder; no SDK call (`D-05`) |
 | `query_org_info` | `mpesa.queryOrgInfo.query()` | Query organization info |
 | `validate_phone` | `mpesa.mobileNumberValidation.validate()` | Validate phone number (KYC) |
 | `imsi_lookup` | `mpesa.imsi.query()` | Look up IMSI for a phone number |
 | `sim_swap_check` | `mpesa.swap.query()` | Check SIM swap status |
 | `age_on_network` | `mpesa.ageOnNetwork.check()` | Look up SIM registration date |
-| `iot_sim` | `mpesa.iot.*()` | IoT SIM operations (13 sub-operations) |
+| `iot_sim` | `mpesa.iot.*()` | Sandbox-only typed IoT SIM operations (13 sub-operations) |
 | `b2c_hakikisha` | `mpesa.b2cHakikisha.validate()` | Validate customer identity before a B2C payout |
 | `c2b_hakikisha` | `C2BHakikishaHandler.buildResponse()` | Build a C2B Hakikisha validation response payload |
 
 Tool implementations live in [`mcp/src/tools/`](src/tools/). Each tool declares
 its own `inputSchema` and `required` fields, which the MCP server exposes to
-clients via the `tools/list` capability.
+clients via the `tools/list` capability. Multi-operation tools expose additional
+per-operation schemas as JSON Schema `oneOf` variants.
+
+`c2b_simulate`, `tax_remittance`, and `iot_sim` are sandbox-only: they are never
+registered when the MCP environment is production, even if allowlisted. The
+`tax_remittance` adapter is intentionally fail-closed because official aliases
+and requiredness are unresolved (`D-05`); it sends no request. `IOT_MANAGE` is
+Python/legacy parity nomenclature only (`D-06`) and is not an MCP tool. No tool
+mints or returns bearer tokens, and no token-health tool is included (`D-11`).
 
 ## Development
 

@@ -7,28 +7,37 @@ WORKDIR /app
 # Pin npm 11, which fixes it.
 RUN npm install -g npm@11.19.1
 
-# The MCP depends on the *published* daraja-sdk-ts package from the npm
-# registry — the exact version is pinned in package.json and locked in
-# package-lock.json, so no local SDK source is needed to build the image.
-COPY package.json package-lock.json ./
-RUN npm ci
+# The MCP consumes the workspace TypeScript SDK via a local file dependency.
+# Build the SDK first: its package exports point at dist/, which is not
+# committed, and mcp/node_modules/daraja-sdk-ts links to this directory.
+COPY sdks/typescript/package.json sdks/typescript/package-lock.json ./sdks/typescript/
+RUN npm --prefix sdks/typescript ci
+COPY sdks/typescript/tsconfig.json sdks/typescript/tsup.config.ts ./sdks/typescript/
+COPY sdks/typescript/src/ ./sdks/typescript/src/
+RUN npm --prefix sdks/typescript run build
 
-# Compile the TypeScript sources.
-COPY tsconfig.json ./
-COPY src/ ./src/
-RUN npm run build
+# Install the MCP after the local SDK exists, then compile the server.
+COPY mcp/package.json mcp/package-lock.json ./mcp/
+RUN npm --prefix mcp ci
+COPY mcp/tsconfig.json ./mcp/
+COPY mcp/src/ ./mcp/src/
+RUN npm --prefix mcp run build
 
-# Drop dev dependencies before the runtime stage
-RUN npm prune --omit=dev
+# Drop dev dependencies before the runtime stage. The SDK is copied too
+# because the local dependency is a symlink and must remain resolvable.
+RUN npm --prefix sdks/typescript prune --omit=dev && npm --prefix mcp prune --omit=dev
 
 # Runtime stage
 FROM node:22-alpine
 WORKDIR /app
 RUN apk add --no-cache tini
 
-COPY --from=builder /app/dist/ ./dist/
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/node_modules/ ./node_modules/
+COPY --from=builder /app/sdks/typescript/ ./sdks/typescript/
+COPY --from=builder /app/mcp/dist/ ./mcp/dist/
+COPY --from=builder /app/mcp/package.json ./mcp/
+COPY --from=builder /app/mcp/node_modules/ ./mcp/node_modules/
+
+WORKDIR /app/mcp
 
 ENV NODE_ENV=production
 ENV DARAJA_MCP_MODE=http
