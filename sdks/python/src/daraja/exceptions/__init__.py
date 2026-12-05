@@ -19,12 +19,19 @@ class MpesaError(Exception):
         self.cause = cause
 
     def to_dict(self) -> dict[str, Any]:
+        # Import lazily: `daraja.utils` imports this module, so a top-level
+        # import here would create a cycle during package initialisation.
+        from daraja.utils.redaction import redact
+
         return {
             "name": self.__class__.__name__,
-            "message": self.message,
+            "message": redact(self.message),
             "status_code": self.status_code,
             "request_id": self.request_id,
-            "raw_response": self.raw_response,
+            # Provider bodies are untrusted and may echo credentials or PII;
+            # the shared policy runs before the dict leaves the process
+            # (FR-18, AC-23).
+            "raw_response": redact(self.raw_response) if self.raw_response is not None else None,
         }
 
 

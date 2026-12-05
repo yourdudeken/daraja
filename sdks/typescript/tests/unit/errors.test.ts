@@ -84,3 +84,40 @@ describe("Errors", () => {
     expect(isMpesaError("string")).toBe(false);
   });
 });
+
+describe("toJSON redaction", () => {
+  it("redacts raw response secrets and PII", () => {
+    const err = new MpesaAPIError("failed", {
+      rawResponse: {
+        consumerSecret: "topsecret",
+        securityCredential: { nested: "value" },
+        phoneNumber: "254712345678",
+        idNumber: "12345678",
+        amount: 100,
+      },
+    });
+    const json = err.toJSON() as { rawResponse: Record<string, unknown> };
+    expect(JSON.stringify(json)).not.toContain("topsecret");
+    expect(json.rawResponse.consumerSecret).toBe("[REDACTED]");
+    expect(json.rawResponse.securityCredential).toBe("[REDACTED]");
+    expect(json.rawResponse.phoneNumber).toBe("2547******78");
+    expect(json.rawResponse.idNumber).toBe("[REDACTED]");
+    expect(json.rawResponse.amount).toBe(100);
+  });
+
+  it("scrubs inline secrets from the message", () => {
+    const err = new ValidationError("failed token=abc123");
+    expect(String(err.toJSON().message)).not.toContain("abc123");
+  });
+
+  it("omits the stack in production mode", () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const json = new ValidationError("boom").toJSON();
+      expect(json).not.toHaveProperty("stack");
+    } finally {
+      process.env.NODE_ENV = previous;
+    }
+  });
+});

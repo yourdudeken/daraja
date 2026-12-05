@@ -356,3 +356,88 @@
 - **Observed results:** Python first slice `26 passed in 11.67s`; `test_client.py` is included in the `224 passed` run above. TypeScript `6` files / `93 passed in 3.89s`.
 - **Failure classification and fix:** Running the broader M5 Python slice exposed stale fixtures from the C5.2 header change (`BillManagerService`/`bill_manager` tests constructed clients without an `appKey`, and fakes rejected the `headers` kwarg) plus a stale async `_request` fake signature from the pull-transactions POST change. Classified as test drift (test-bug), fixed by supplying the config `bill_manager_app_key`, accepting `headers` in the fakes, and updating the async fake signature; no product code was changed to make these pass.
 - **Spec IDs:** `FR-05`, `FR-06`, `FR-07`, `FR-08`, `FR-13`, `FR-15`, `FR-16`, `FR-38`, `FR-41`, `AC-09`, `AC-10`, `AC-11`, `AC-12`, `AC-17`, `AC-20`, `AC-21`, `AC-47`, `AC-50`, `RG-03`, `RG-10`.
+
+### M5 closure — independent review disposition
+
+- **Commands / working directories:** `python -m ruff check .` and `python -m pytest tests/unit -q` in `sdks\python`; `git diff 2b27565..HEAD --stat` from the repo root.
+- **Observed results:** `ruff check .` initially reported 9 errors and now reports `All checks passed!`. The full Python unit suite after the M5 lint fixes and the C6.1/C6.4 work in progress reports `677 passed, 5 skipped in 393.55s (0:06:33)`.
+- **Review disposition — `@code-reviewer` (M5 range `2b27565..HEAD`):** `STATUS: issues-found`.
+  - Finding 1 (blocking, CI): unused import and import-order/long-line errors in `client/__init__.py`, `middleware/__init__.py`, `models/__init__.py`, `services/__init__.py`, and `tests/unit/test_b2b_express.py`. **Fixed** by removing the unused `validate_request` import, applying import sorting, wrapping two long lines, and splitting one long assert. Re-verified with `ruff check .` → `All checks passed!`.
+  - Finding 2 (scope observation, not a defect): commit `ce66793` contains MCP production-exclusion work that belongs to C4.1/M4. It is traceable to `FR-29`–`FR-31`, was covered by the M4 `@security-reviewer` sign-off, and is retained; the commit ordering is recorded here rather than reverting verified work.
+  - Findings 3–6 (minor, pre-existing): small documentation/consistency divergences that predate M5 and do not change tested behavior. Disposition: accepted for M6 or deferred to the M8 documentation/migration package (`FR-34`, `FR-40`); no code change in M5.
+- **Spec IDs:** `NFR-11`, `AC-43` (lint gate), `FR-05`, `FR-06`, `FR-07`, `FR-08`, `FR-38`, `FR-41`, `AC-09`–`AC-12`, `AC-47`, `AC-50`.
+
+### M6 C6.1 Async credential derivation and bounded cache I/O
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_async_client.py -q` and `python -m ruff check src tests` in `sdks\python`; `python -c "import daraja"` smoke.
+- **Observed results:** targeted async tests `18 passed`; async slice `56 passed`; `ruff check src tests` → `All checks passed!`; import smoke exited `0`. Full Python unit suite after C6.1/C6.4: `677 passed, 5 skipped in 393.55s (0:06:33)`.
+- **Implemented behavior:** `AsyncMpesa.b2pochi` and `tax_remittance` now derive `SecurityCredential` from `initiator_password` via `get_cert_path`/`generate_security_credential` and inject `Initiator`, matching the synchronous client. `Async*Service` adapters expose documented async accessors for the money operations. Shared-cache `read`/`write`/`purge` calls are offloaded to a worker thread with `_ASYNC_CACHE_TIMEOUT_SEC = 2.0`; a slow or failing cache logs a warning and degrades to a cache miss instead of blocking the event loop.
+- **Changed files:** `sdks/python/src/daraja/client/async_client.py`, `sdks/python/src/daraja/services/async_services.py`, `sdks/python/tests/unit/test_async_client.py`.
+- **Spec IDs:** `FR-09`, `FR-10`, `FR-24`, `NFR-07`, `AC-13`, `AC-14`, `AC-29`.
+
+### M6 C6.4 `CircuitBreakerOpenError` taxonomy
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_exceptions.py tests/unit/test_utils.py -q` in `sdks\python`.
+- **Observed results:** `90 passed, 2 skipped`.
+- **Implemented behavior:** `CircuitBreakerOpenError` is defined once in `exceptions/__init__.py`, subclasses `MpesaError`, is listed in `__all__`, exported from the root `daraja` package, and re-exported (not redefined) by `utils/circuit_breaker.py`.
+- **Changed files:** `sdks/python/src/daraja/exceptions/__init__.py`, `sdks/python/src/daraja/utils/circuit_breaker.py`, `sdks/python/src/daraja/__init__.py`, `sdks/python/tests/unit/test_exceptions.py`.
+- **Spec IDs:** `FR-19`, `AC-24`.
+
+### M6 C6.2 Parse/model/response failure taxonomy
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_exceptions.py tests/unit/test_client.py tests/unit/test_account_balance.py tests/unit/test_webhook_fail_closed.py -q` and `python -m ruff check src tests` in `sdks\python`; `npx tsc --noEmit -p tsconfig.json`, `npx vitest run`, and `npm run lint` in `sdks\typescript`.
+- **Observed results:** Python `107 passed, 1 warning in 83.77s`; `ruff` `All checks passed!`. TypeScript full suite `33 passed | 2 skipped (35)` files and `492 passed | 27 skipped (519)` tests; `tsc` clean; `npm run lint` exited `0` with `0 errors` and only the 9 pre-existing middleware `no-explicit-any` warnings.
+- **Implemented behavior (Python):** shared `parse_typed` helper in `models/__init__.py` converts Pydantic and non-object payload failures into SDK `ValidationError` with a safe field-location summary (field names only, no values), optional `request_id`/`cause`, and no raw body; applied at every `X(**result)` model-construction site in the sync client, async client, services, and async services. `response.json()` and non-object JSON are wrapped as `MpesaAPIError` in both `_send` paths without attaching `raw_response`. `AccountBalanceService.parse_callback` and `WebhookManager.parse_stk_callback` reject malformed objects as typed errors.
+- **Implemented behavior (TypeScript):** new `utils/response.ts` (`assertObjectResponse`, `assertResponseContract`, `asCallbackObject`, `isPlainObject`) rejects string/non-object bodies as `MpesaAPIError` before typed callers, and enforces required success-envelope fields for STK push/query, B2C, reversal, transaction status, and account balance as `ValidationError` with correlation `statusCode`/`requestId` and no `rawResponse`. B2C/B2B/reversal/transaction-status/account-balance/STK callback parsers now validate the `Result`/`stkCallback` shape with field-name-only messages. Partial-mock tests that returned structurally incomplete success bodies were updated to return valid envelopes.
+- **Changed files:** `sdks/python/src/daraja/models/__init__.py`, `client/__init__.py`, `client/async_client.py`, `services/__init__.py`, `services/async_services.py`, `webhooks/__init__.py`, `sdks/python/tests/unit/{test_exceptions.py,test_client.py,test_account_balance.py,test_webhook_fail_closed.py}`, `sdks/typescript/src/utils/response.ts` (new), `utils/index.ts`, `client/client.ts`, `services/{stk-push,b2c,b2b,reversal,transaction-status,account-balance}.ts`, `sdks/typescript/tests/unit/{client-mock,stk-push,account-balance,idempotency,retry-policy}.test.ts`.
+- **Spec IDs:** `FR-14`, `AC-18`, `AC-19`.
+
+### M6 C6.3 Shared redaction/allowlist policy across surfaces
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_redaction.py -q` in `sdks\python`; `npx vitest run tests/unit/redaction.test.ts` in `sdks\typescript`; `npx vitest run tests/unit/audit.test.ts` in `mcp`.
+- **Observed results:** Python `42 passed`; TypeScript `40 passed`; MCP `46 passed`. All three consume the one shared fixture at `sdks/python/tests/fixtures/redaction_cases.json`.
+- **Implemented behavior:** One policy (`SECRET_KEY_RE`, `PII_KEY_RE`, `MSISDN_RE`) applied to error messages, logs, telemetry, CLI output, and MCP audit records. Secret subtrees are fully removed (`[REDACTED]`); PII is redacted unless it is an MSISDN, which is partially masked so it stays correlatable; free text scrubs inline `key=value`/`key: value` pairs and `Bearer`/`Basic` credentials. The fixture was extended with account/email/transaction/receipt/shortcode/paybill/till/merchant/party/organization cases so Python, TypeScript, and MCP are verified against identical inputs. `createConsoleLogger` now routes the message through `scrubSecrets` and meta through `redact`.
+- **Changed files:** `sdks/python/src/daraja/utils/redaction.py`, `sdks/typescript/src/utils/redaction.ts`, `mcp/src/audit.ts`, `sdks/typescript/src/utils/index.ts`, `sdks/python/tests/fixtures/redaction_cases.json`, `sdks/python/tests/unit/test_redaction.py`, `sdks/typescript/tests/unit/redaction.test.ts`, `mcp/tests/unit/audit.test.ts`.
+- **Review disposition:** Addressed `@security-reviewer` low findings by extending the shared fixture with new PII key classes and routing console-logger message/meta through redaction.
+- **Spec IDs:** `FR-18`, `FR-40`, `NFR-03`, `AC-23`, `AC-49`, `RG-13`.
+
+### M6 C6.5 Bounded Hakikisha maps and strict Basic decoding
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_c2b_hakikisha.py -q` in `sdks\python`; `npx vitest run tests/unit/c2b-hakikisha.test.ts` in `sdks\typescript`.
+- **Observed results:** Python `24 passed`; TypeScript `17 passed`.
+- **Implemented behavior:** Python Hakikisha token maps are bounded by client identity (`max_tokens=1024`), use an `OrderedDict`, purge expired entries, use deterministic eviction, and compare tokens in constant time. TypeScript `decodeCanonicalBasic` rejects malformed or non-canonical Basic encodings strictly.
+- **Changed files:** `sdks/python/src/daraja/services/__init__.py`, `sdks/python/tests/unit/test_c2b_hakikisha.py`, `sdks/typescript/src/services/c2b-hakikisha.ts`, `sdks/typescript/tests/unit/c2b-hakikisha.test.ts`.
+- **Spec IDs:** `FR-20`, `FR-21`, `NFR-07`, `AC-25`, `AC-26`.
+
+### M6 C6.6 CLI secret channels and opt-in token printing
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_webhooks_health_cli.py -q` and `python -m ruff check src tests` in `sdks\python`; `npx vitest run tests/unit/cli.test.ts tests/unit/secrets.test.ts` in `sdks\typescript`.
+- **Observed results:** Python `34 passed, 1 skipped`; `ruff` clean. TypeScript `28 passed`.
+- **Implemented behavior:** Both CLIs accept secrets through environment variables, stdin, or `--secrets-file` (`resolve_cli_secrets`/`require_secret`, `resolveSecrets`/`requireSecret`). Bearer-token printing is opt-in (`token --show-token`), otherwise a `token_received` acknowledgement is printed. Per the FR-22/AC-27 wording ("argv secrets are not required"), the approved `--password`/`--timestamp`/`--consumer-key` argv contract remains as an optional fallback rather than being removed; the checklist's stricter "only through env/stdin/file" phrasing is recorded for the human release gate (see risk note).
+- **Changed files:** `sdks/python/src/daraja/cli.py`, `sdks/python/tests/unit/test_webhooks_health_cli.py`, `sdks/typescript/src/cli/secrets.ts`, `sdks/typescript/src/cli/commands/{token,health}.ts`, `sdks/typescript/tests/unit/{cli.test.ts,secrets.test.ts}`.
+- **Spec IDs:** `FR-22`, `AC-27`.
+
+### M6 C6.7 Certificate provenance, expiry gate, and actionable runtime error
+
+- **Commands / working directories:** `python scripts/check_certificates.py` and `python -m pytest tests/test_utils.py -q` in the repo root / `sdks\python`; `npx vitest run tests/unit/utils.test.ts tests/unit/certificates.test.ts` and `npx tsc --noEmit` in `sdks\typescript`; `python -m ruff check src/daraja tests` and `python -m mypy src/daraja`.
+- **Observed results:** `check_certificates.py` correctly exits `1` with `Certificate gate FAILED` because the only certificates available from the official URLs (fetched 2026-12-05) are already expired (Sandbox expired 2016-11-11, Production expired 2018-03-21). Python `test_utils.py` `12 passed` (including the new fail-fast test); TypeScript `90 passed | 3 skipped`; `tsc` clean; `ruff` `All checks passed!`; `mypy` `Success: no issues found in 32 source files`.
+- **Implemented behavior:** `scripts/certificate-provenance.json` records source URL, fetch date, exact-file SHA-256, validity dates, subject, and both vendored paths per environment; `scripts/check_certificates.py` verifies each file's SHA-256 and rejects any expired/unparsable/missing certificate with an actionable remediation message. The gate is wired as a hard-fail job in `.github/workflows/ci.yml` and as a `certificate-gate` dependency of every publish job in `.github/workflows/release.yml`. Runtime credential generation (`generate_security_credential` / `generateSecurityCredential`) now raises an actionable `ValidationError` naming the expiry date and `docs/security/certificate-provenance.md` instead of emitting a silently unusable `SecurityCredential`; this fires at client construction when `initiatorPassword` is configured. Provenance, decision, cadence, and remediation are documented in `docs/security/certificate-provenance.md`.
+- **Gate status -- BLOCKED (intended detection):** The hard-fail gate currently FAILS because the official source serves expired certificates. CI and release readiness must therefore fail, and release remains blocked by `RG-08` until fresh, unexpired certificates are vendored and the gate passes; this is surfaced to the human release gate (`C9.2`). C6.7's implementation is complete, but the release is blocked by design.
+- **Changed files:** `scripts/certificate-provenance.json` (new), `scripts/check_certificates.py` (new), `docs/security/certificate-provenance.md` (new), `sdks/python/src/daraja/utils/__init__.py`, `sdks/typescript/src/utils/index.ts`, `sdks/python/tests/test_utils.py`, `sdks/typescript/tests/unit/utils.test.ts`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`.
+- **Reviewer:** `@release-engineer` (see M6 closure).
+- **Spec IDs:** `FR-23`, `NFR-08`, `AC-28`, `D-10`, `RG-08`.
+
+### M6 C6.8 TypeScript Redis fail-fast and 401 token invalidation
+
+- **Commands / working directories:** `npx tsc --noEmit`, `npx vitest run tests/unit/client-mock.test.ts tests/unit/utils.test.ts` in `sdks\typescript`.
+- **Observed results:** `tsc` clean; `107 passed | 3 skipped` (the `utils.test.ts` portion now reports `90 passed | 3 skipped` after the C6.7 additions).
+- **Implemented behavior:** `RedisTokenCache` fails fast on initialization failure with an explicit `onInitError` opt-out and no null-client cast; `MpesaConfig.redisCacheOnInitError` configures the opt-out. A central 401 handler invalidates the cached token, retries the original request once, and raises `AuthenticationError` on a repeated 401.
+- **Changed files:** `sdks/typescript/src/client/client.ts`, `sdks/typescript/src/utils/token-cache.ts`, `sdks/typescript/src/types/index.ts`, `sdks/typescript/tests/unit/client-mock.test.ts`, `sdks/typescript/tests/unit/utils.test.ts`.
+- **Spec IDs:** `FR-25`, `FR-26`, `NFR-07`, `NFR-08`, `AC-30`, `AC-31`.
+
+### M6 C6.9 M6 slice (Section 10)
+
+- **Commands / working directories:** from `sdks\python`: `python -m pytest tests/unit/test_async_client.py tests/unit/test_async_pipeline.py tests/unit/test_redaction.py tests/unit/test_exceptions.py tests/unit/test_c2b_hakikisha.py tests/unit/test_webhooks_health_cli.py -q`, then the full `python -m pytest tests/unit -q`; from `sdks\typescript`: `npx vitest run tests/unit/{client-mock,errors,cli,certificates,utils,secrets}.test.ts` and `npx tsc --noEmit`.
+- **Observed results:** Python M6 slice `184 passed, 1 skipped in 105.26s`; full Python unit suite `728 passed, 5 skipped in 419.82s (0:06:59)`. TypeScript slice `6 files / 154 passed | 3 skipped`; `tsc` clean. `ruff` and `mypy` clean.
+- **Note:** Running the slice exposed one stale assertion (`test_utils.py::test_mask_sensitive_data` still expected the pre-C6.3 `****` partial mask). Classified as test drift from C6.3 and fixed to assert the shared `[REDACTED]` policy; no product code was changed to make it pass.
+- **Spec IDs:** `FR-09`, `FR-10`, `FR-14`, `FR-18`, `FR-19`, `FR-20`, `FR-21`, `FR-22`, `FR-23`, `FR-24`, `FR-25`, `FR-26`, `FR-40`, `AC-13`, `AC-14`, `AC-18`, `AC-19`, `AC-23`, `AC-24`, `AC-25`, `AC-26`, `AC-27`, `AC-28`, `AC-29`, `AC-30`, `AC-31`, `AC-44`, `AC-49`, `RG-08`, `RG-13`.

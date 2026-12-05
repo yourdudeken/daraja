@@ -76,6 +76,8 @@ function mockStk(): { count: () => number } {
           MerchantRequestID: `m-${count}`,
           CheckoutRequestID: `c-${count}`,
           ResponseCode: "0",
+          ResponseDescription: "Success",
+          CustomerMessage: "Success",
         },
       ];
     });
@@ -242,7 +244,13 @@ describe("Idempotency de-duplication", () => {
       .times(10)
       .reply(function () {
         headers.push(this.req.headers as Record<string, unknown>);
-        return [200, { CheckoutRequestID: "c-local", ResponseCode: "0" }];
+        return [200, {
+          MerchantRequestID: "m-local",
+          CheckoutRequestID: "c-local",
+          ResponseCode: "0",
+          ResponseDescription: "Success",
+          CustomerMessage: "Success",
+        }];
       });
 
     const client = createClient({ idempotencyStore: new InMemoryIdempotencyStore() });
@@ -384,7 +392,13 @@ describe("Idempotency de-duplication", () => {
         attempts += 1;
         return attempts === 1
           ? [500, { errorMessage: "temporary" }]
-          : [200, { CheckoutRequestID: "c-retry", ResponseCode: "0" }];
+          : [200, {
+              MerchantRequestID: "m-retry",
+              CheckoutRequestID: "c-retry",
+              ResponseCode: "0",
+              ResponseDescription: "Success",
+              CustomerMessage: "Success",
+            }];
       });
 
     const client = createClient();

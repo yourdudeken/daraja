@@ -16,6 +16,7 @@ from daraja.exceptions import (
     MpesaAPIError,
     RateLimitError,
     TimeoutError,
+    ValidationError,
 )
 from daraja.utils.idempotency import InMemoryIdempotencyStore
 from daraja.utils.token_cache import InMemorySharedTokenCache
@@ -835,3 +836,72 @@ class TestLifecycle:
             assert isinstance(client._rate_limiter, TokenBucketRateLimiter)
         finally:
             client.close()
+
+
+class TestParseFailureTaxonomy:
+    """FR-14, AC-18, AC-19: parse/model failures stay inside the SDK taxonomy."""
+
+    @respx.mock
+    def test_malformed_json_is_a_wrapped_api_error_without_body(self):
+        _mock_auth(respx)
+        respx.post(f"{BASE_URL}/mpesa/b2c/v3/paymentrequest").respond(
+            200, text="{not-json"
+        )
+        client = make_client()
+        try:
+            with pytest.raises(MpesaAPIError, match="Malformed JSON") as exc_info:
+                client.b2c({
+                    "OriginatorConversationID": "600997_Test_32et3241ed8yu",
+                    "CommandID": "SalaryPayment", "Amount": 100,
+                    "PartyA": 600984, "PartyB": 254708374149,
+                    "Remarks": "salary", "QueueTimeOutURL": "https://e.com/to",
+                    "ResultURL": "https://e.com/r",
+                })
+        finally:
+            client.close()
+        err = exc_info.value
+        assert err.request_id
+        assert err.raw_response is None
+        assert "{not-json" not in str(err)
+
+    @respx.mock
+    def test_non_object_json_is_rejected(self):
+        _mock_auth(respx)
+        respx.post(f"{BASE_URL}/mpesa/b2c/v3/paymentrequest").respond(
+            200, json=["unexpected"]
+        )
+        client = make_client()
+        try:
+            with pytest.raises(MpesaAPIError, match="non-object"):
+                client.b2c({
+                    "OriginatorConversationID": "600997_Test_32et3241ed8yu",
+                    "CommandID": "SalaryPayment", "Amount": 100,
+                    "PartyA": 600984, "PartyB": 254708374149,
+                    "Remarks": "salary", "QueueTimeOutURL": "https://e.com/to",
+                    "ResultURL": "https://e.com/r",
+                })
+        finally:
+            client.close()
+
+    @respx.mock
+    def test_structurally_invalid_success_payload_is_rejected(self):
+        _mock_auth(respx)
+        # Structurally valid JSON, but missing every required B2C response field.
+        respx.post(f"{BASE_URL}/mpesa/b2c/v3/paymentrequest").respond(
+            200, json={"ResponseCode": "0"}
+        )
+        client = make_client()
+        try:
+            with pytest.raises(ValidationError, match="Invalid response payload") as exc_info:
+                client.b2c({
+                    "OriginatorConversationID": "600997_Test_32et3241ed8yu",
+                    "CommandID": "SalaryPayment", "Amount": 100,
+                    "PartyA": 600984, "PartyB": 254708374149,
+                    "Remarks": "salary", "QueueTimeOutURL": "https://e.com/to",
+                    "ResultURL": "https://e.com/r",
+                })
+        finally:
+            client.close()
+        err = exc_info.value
+        assert err.raw_response is None
+        assert err.request_id is None  # correlation is attached at the transport layer

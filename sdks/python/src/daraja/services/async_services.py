@@ -64,6 +64,7 @@ from daraja.models import (
     SwapResponse,
     TaxRemittanceResponse,
     TransactionStatusResponse,
+    parse_typed,
     to_wire_dict,
 )
 from daraja.services import AccountBalanceService, bill_manager_headers
@@ -244,44 +245,44 @@ class AsyncBillManagerService(_AsyncService):
         if isinstance(request, dict):
             request = BillManagerOptInRequest(**request)
         result = await self._post("BILL_MANAGER_OPTIN", to_wire_dict(request))
-        return BillManagerOptInResponse(**result)
+        return parse_typed(BillManagerOptInResponse, result)
 
     async def send_single_invoice(self, request: Any) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerSingleInvoiceRequest(**request)
         result = await self._post("BILL_MANAGER_SINGLE_INVOICE", to_wire_dict(request))
-        return BillManagerResponse(**result)
+        return parse_typed(BillManagerResponse, result)
 
     async def send_bulk_invoice(self, request: Any) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerBulkInvoiceRequest(**request)
         payload = [to_wire_dict(invoice) for invoice in request.invoices]
         result = await self._post("BILL_MANAGER_BULK_INVOICE", payload)
-        return BillManagerResponse(**result)
+        return parse_typed(BillManagerResponse, result)
 
     async def reconciliation(self, request: Any) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerReconciliationRequest(**request)
         result = await self._post("BILL_MANAGER_RECONCILIATION", to_wire_dict(request))
-        return BillManagerResponse(**result)
+        return parse_typed(BillManagerResponse, result)
 
     async def cancel_single_invoice(self, request: Any) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerCancelSingleRequest(**request)
         result = await self._post("BILL_MANAGER_CANCEL_SINGLE", to_wire_dict(request))
-        return BillManagerResponse(**result)
+        return parse_typed(BillManagerResponse, result)
 
     async def cancel_bulk_invoices(self, request: Any) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerCancelBulkRequest(**request)
         result = await self._post("BILL_MANAGER_CANCEL_BULK", request.externalReferences)
-        return BillManagerResponse(**result)
+        return parse_typed(BillManagerResponse, result)
 
     async def change_opt_in(self, request: Any) -> BillManagerResponse:
         if isinstance(request, dict):
             request = BillManagerChangeOptInRequest(**request)
         result = await self._post("BILL_MANAGER_CHANGE_OPTIN", to_wire_dict(request))
-        return BillManagerResponse(**result)
+        return parse_typed(BillManagerResponse, result)
 
 
 class AsyncB2BExpressService(_AsyncService):

@@ -1,6 +1,6 @@
 import { MpesaApiClient } from "../client/client.js";
 import { ValidationError } from "../errors/index.js";
-import { resolveInitiatorSecurityValues } from "../utils/index.js";
+import { asCallbackObject, assertResponseContract, resolveInitiatorSecurityValues } from "../utils/index.js";
 import type {
   TransactionStatusRequest,
   TransactionStatusResponse,
@@ -60,7 +60,16 @@ export class TransactionStatusService {
     amount?: string;
     receiptNumber?: string;
   } {
-    const result = payload.Result;
+    const body = asCallbackObject(payload, "transaction status callback payload");
+    const result = asCallbackObject(
+      body.Result,
+      "transaction status callback Result",
+    ) as unknown as MpesaResult["Result"];
+    assertResponseContract(
+      result as unknown as Record<string, unknown>,
+      "transaction status callback Result",
+      ["ResultType", "ResultCode", "ResultDesc", "OriginatorConversationID", "ConversationID", "TransactionID"],
+    );
     const details: Record<string, string | number> = {};
 
     if (result.ResultParameters?.ResultParameter) {

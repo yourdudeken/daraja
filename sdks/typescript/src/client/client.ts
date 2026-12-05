@@ -8,7 +8,7 @@ import axios, {
 import { getBaseUrl, getEndpoints, READ_STYLE_ENDPOINTS, SANDBOX_ENDPOINTS } from "../environment.js";
 import { generateSecurityCredential, getCertificate } from "../utils/index.js";
 import type { MpesaConfig, ResolvedConfig, Logger, LoggingHook, AccessTokenResponse, TokenCache, Tracer, ConnectionPoolConfig, RetryAllowlistConfig } from "../types/index.js";
-import { maskSensitiveData, noopLogger, generateRequestId, createTracer, withSpan, delay, serializeRequestData } from "../utils/index.js";
+import { maskSensitiveData, noopLogger, generateRequestId, createTracer, withSpan, delay, serializeRequestData, assertObjectResponse, assertResponseContract } from "../utils/index.js";
 import {
   DEFAULT_RETRY_CONFIG,
   isReplayableMethod,
@@ -36,6 +36,52 @@ const RETRY_ORIGINATOR_FIELD = "OriginatorConversationID";
 const FORBIDDEN_WIRE_HEADER = "x-" + "idempotency-key";
 const B2C_PATH = SANDBOX_ENDPOINTS.B2C;
 
+/**
+ * Required success-envelope fields for operations whose Python models require
+ * them. The TypeScript types are erased at runtime, so this is the equivalent
+ * of pydantic model construction: a success body missing these fields must not
+ * be returned as a typed response (FR-14, AC-19).
+ */
+const RESPONSE_CONTRACTS: Readonly<Record<string, { label: string; required: readonly string[] }>> = {
+  STK_PUSH: {
+    label: "STK push",
+    required: [
+      "MerchantRequestID",
+      "CheckoutRequestID",
+      "ResponseCode",
+      "ResponseDescription",
+      "CustomerMessage",
+    ],
+  },
+  STK_QUERY: {
+    label: "STK query",
+    required: [
+      "ResponseCode",
+      "ResponseDescription",
+      "MerchantRequestID",
+      "CheckoutRequestID",
+      "ResultCode",
+      "ResultDesc",
+    ],
+  },
+  B2C: {
+    label: "B2C",
+    required: ["ConversationID", "OriginatorConversationID", "ResponseCode", "ResponseDescription"],
+  },
+  REVERSAL: {
+    label: "reversal",
+    required: ["OriginatorConversationID", "ConversationID", "ResponseCode", "ResponseDescription"],
+  },
+  TRANSACTION_STATUS: {
+    label: "transaction status",
+    required: ["OriginatorConversationID", "ConversationID", "ResponseCode", "ResponseDescription"],
+  },
+  ACCOUNT_BALANCE: {
+    label: "account balance",
+    required: ["OriginatorConversationID", "ConversationID", "ResponseCode", "ResponseDescription"],
+  },
+};
+
 function resolveRetryAllowlist(config: MpesaConfig): RetryAllowlistConfig {
   const operations = config.retryAllowlist?.operations ?? [APPROVED_RETRY_OPERATION];
   const unsupported = operations.filter((operation) => operation !== APPROVED_RETRY_OPERATION);
@@ -62,6 +108,22 @@ function isB2cUrl(url: string | undefined, config: ResolvedConfig): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * A 401 can reach this layer either as the mapped `AuthenticationError` (the
+ * production response interceptor) or as the raw axios failure in tests and
+ * custom transports. Both mean the same thing: the bearer token was rejected.
+ */
+function isUnauthorizedFailure(error: unknown): boolean {
+  if (error instanceof AuthenticationError) return true;
+  if (error && typeof error === "object") {
+    const status =
+      (error as { statusCode?: unknown }).statusCode ??
+      (error as { response?: { status?: unknown } }).response?.status;
+    return status === 401;
+  }
+  return false;
 }
 
 function retryOriginatorOf(body: unknown): unknown {
@@ -213,7 +275,9 @@ export class MpesaApiClient {
     if (config.sharedTokenCache) {
       this.sharedTokenCache = config.sharedTokenCache;
     } else if (config.redisUrl) {
-      this.sharedTokenCache = new RedisTokenCache(config.redisUrl);
+      this.sharedTokenCache = new RedisTokenCache(config.redisUrl, {
+        onInitError: config.redisCacheOnInitError,
+      });
     } else {
       this.sharedTokenCache = null;
     }
@@ -468,6 +532,22 @@ export class MpesaApiClient {
     return this.readStylePaths.some((path) => url === path || url.endsWith(path));
   }
 
+  /**
+   * Find the response contract for a request URL, if one is defined. Matching
+   * on the parsed path suffix keeps callers that use either an endpoint name or
+   * a bare path on the same rule.
+   */
+  private responseContract(
+    url: string | undefined,
+  ): { label: string; required: readonly string[] } | undefined {
+    if (!url) return undefined;
+    const key = Object.keys(RESPONSE_CONTRACTS).find((name) => {
+      const path = SANDBOX_ENDPOINTS[name as keyof typeof SANDBOX_ENDPOINTS];
+      return path !== undefined && (url === path || url.endsWith(path));
+    });
+    return key ? RESPONSE_CONTRACTS[key] : undefined;
+  }
+
   async request<T>(config: AxiosRequestConfig, operationName?: string): Promise<T> {
     const spanName = `mpesa.http.${(config.method ?? "get").toLowerCase()}`;
 
@@ -505,6 +585,8 @@ export class MpesaApiClient {
       }
     }
 
+    let authRetried = false;
+
     const request = withSpan(this.tracer, spanName, async () => {
       // The store is read inside the in-flight window: the promise below is
       // registered before the request's first await, so a lookup that resolves
@@ -528,57 +610,99 @@ export class MpesaApiClient {
         operationName,
       );
 
-      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-        if (attempt > 0) {
-          this.logger.warn("Retrying request", {
-            method: config.method?.toUpperCase(),
-            url: config.url,
-            attempt,
-            maxRetries,
-          });
-        }
-
-        try {
-          // One circuit-breaker observation per outbound attempt. Retries are
-          // driven here, outside the breaker, so a replayed POST is never hidden
-          // inside one call.
-          const data = await this.circuitBreaker.call<T>(async () => {
-            const token = await this.getAccessToken();
-            const headers = withoutForbiddenWireHeader({
-              ...(config.headers as Record<string, unknown>),
-              Authorization: `Bearer ${token}`,
-            });
-
-            const mergedConfig: AxiosRequestConfig = {
-              ...config,
-              headers: headers as AxiosRequestConfig["headers"],
-            };
-
-            this.logger.debug("Sending request", {
+      const send = async (): Promise<T> => {
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+          if (attempt > 0) {
+            this.logger.warn("Retrying request", {
               method: config.method?.toUpperCase(),
               url: config.url,
+              attempt,
+              maxRetries,
+            });
+          }
+
+          try {
+            // One circuit-breaker observation per outbound attempt. Retries are
+            // driven here, outside the breaker, so a replayed POST is never hidden
+            // inside one call.
+            const data = await this.circuitBreaker.call<T>(async () => {
+              const token = await this.getAccessToken();
+              const headers = withoutForbiddenWireHeader({
+                ...(config.headers as Record<string, unknown>),
+                Authorization: `Bearer ${token}`,
+              });
+
+              const mergedConfig: AxiosRequestConfig = {
+                ...config,
+                headers: headers as AxiosRequestConfig["headers"],
+              };
+
+              this.logger.debug("Sending request", {
+                method: config.method?.toUpperCase(),
+                url: config.url,
+              });
+
+              const response = await this.client.request<T>(mergedConfig);
+              const requestId =
+                (response.config?.headers?.["X-Request-ID"] as string | undefined) || undefined;
+              const context = { statusCode: response.status, requestId };
+              const body = assertObjectResponse(response.data, context);
+              const contract = this.responseContract(config.url);
+              if (contract) {
+                assertResponseContract(body, contract.label, contract.required, context);
+              }
+              return body as T;
             });
 
-            const response = await this.client.request<T>(mergedConfig);
-            return response.data;
-          });
-
-          if (idempotencyKey) {
-            await this.idempotencyStore!.set(idempotencyKey, data, 86400_000);
-          }
-          return data;
-        } catch (error) {
-          if (attempt >= maxRetries || !isRetryableFailure(error)) {
-            throw error;
-          }
-          const backoff = retryDelayMs(error, attempt, this.config.retryConfig);
-          if (backoff > 0) {
-            await delay(backoff);
+            if (idempotencyKey) {
+              await this.idempotencyStore!.set(idempotencyKey, data, 86400_000);
+            }
+            return data;
+          } catch (error) {
+            if (isUnauthorizedFailure(error)) throw error;
+            if (attempt >= maxRetries || !isRetryableFailure(error)) {
+              throw error;
+            }
+            const backoff = retryDelayMs(error, attempt, this.config.retryConfig);
+            if (backoff > 0) {
+              await delay(backoff);
+            }
           }
         }
-      }
 
-      throw new Error("Request failed after retries.");
+        throw new Error("Request failed after retries.");
+      };
+
+      // Central 401 handling (FR-26, AC-31): invalidate the rejected token and
+      // retry the original request exactly once. A second 401 always surfaces
+      // `AuthenticationError`; it never loops and does not depend on callers
+      // remembering `withTokenRefresh()`.
+      const sendWithAuthRetry = async (): Promise<T> => {
+        try {
+          return await send();
+        } catch (error) {
+          if (!isUnauthorizedFailure(error)) throw error;
+          if (authRetried) {
+            if (error instanceof AuthenticationError) throw error;
+            throw new AuthenticationError(
+              "M-Pesa API authentication failed after refreshing the token.",
+              {
+                statusCode: 401,
+                cause: error instanceof Error ? error : undefined,
+              },
+            );
+          }
+          authRetried = true;
+          this.logger.warn("Authentication failed; refreshing token and retrying once", {
+            method: config.method?.toUpperCase(),
+            url: config.url,
+          });
+          await this.invalidateToken();
+          return sendWithAuthRetry();
+        }
+      };
+
+      return sendWithAuthRetry();
     }, {
       "http.method": (config.method ?? "GET").toUpperCase(),
       "http.url": config.url ?? "",

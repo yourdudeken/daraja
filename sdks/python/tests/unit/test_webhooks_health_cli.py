@@ -310,3 +310,124 @@ class TestCli:
         assert exc_info.value.code == 1
         captured = capsys.readouterr()
         assert "Error:" in captured.err
+
+
+class TestCliSecrets:
+    def test_resolves_from_environment(self, monkeypatch):
+        from daraja.cli import resolve_cli_secrets
+
+        monkeypatch.setenv("DARAJA_CONSUMER_KEY", "env-key")
+        monkeypatch.setenv("DARAJA_CONSUMER_SECRET", "env-secret")
+        secrets = resolve_cli_secrets()
+        assert secrets["consumer_key"] == "env-key"
+        assert secrets["consumer_secret"] == "env-secret"
+
+    def test_argv_overrides_environment(self, monkeypatch):
+        from daraja.cli import resolve_cli_secrets
+
+        monkeypatch.setenv("DARAJA_CONSUMER_KEY", "env-key")
+        secrets = resolve_cli_secrets(consumer_key="argv-key")
+        assert secrets["consumer_key"] == "argv-key"
+
+    def test_resolves_from_file_with_snake_and_camel_keys(self, tmp_path):
+        from daraja.cli import resolve_cli_secrets
+
+        path = tmp_path / "secrets.json"
+        path.write_text(
+            json.dumps({"consumer_key": "file-key", "consumerSecret": "file-secret"}),
+            encoding="utf-8",
+        )
+        secrets = resolve_cli_secrets(secrets_file=str(path))
+        assert secrets["consumer_key"] == "file-key"
+        assert secrets["consumer_secret"] == "file-secret"
+
+    def test_resolves_from_stdin(self, monkeypatch):
+        from daraja import cli
+
+        monkeypatch.setattr(
+            "sys.stdin", __import__("io").StringIO(json.dumps({"consumer_key": "stdin-key"}))
+        )
+        monkeypatch.setattr(cli, "_stdin_consumed", False)
+        secrets = cli.resolve_cli_secrets(secrets_stdin=True)
+        assert secrets["consumer_key"] == "stdin-key"
+
+    def test_rejects_unreadable_file_without_echoing_path(self):
+        from daraja.cli import resolve_cli_secrets
+
+        with pytest.raises(ValueError, match="unable to read --secrets-file"):
+            resolve_cli_secrets(secrets_file="definitely-not-here.json")
+
+    def test_rejects_invalid_json(self, tmp_path):
+        from daraja.cli import resolve_cli_secrets
+
+        path = tmp_path / "secrets.json"
+        path.write_text("{not json", encoding="utf-8")
+        with pytest.raises(ValueError, match="not valid JSON"):
+            resolve_cli_secrets(secrets_file=str(path))
+
+    def test_rejects_non_object_document(self, tmp_path):
+        from daraja.cli import resolve_cli_secrets
+
+        path = tmp_path / "secrets.json"
+        path.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
+        with pytest.raises(ValueError, match="must be a JSON object"):
+            resolve_cli_secrets(secrets_file=str(path))
+
+    def test_rejects_both_sources(self):
+        from daraja.cli import resolve_cli_secrets
+
+        with pytest.raises(ValueError, match="not both"):
+            resolve_cli_secrets(secrets_file="x.json", secrets_stdin=True)
+
+    def test_require_secret_lists_channels_and_not_value(self):
+        from daraja.cli import require_secret
+
+        with pytest.raises(ValueError) as exc_info:
+            require_secret(None, "Consumer key", "consumer_key", "--consumer-key")
+        message = str(exc_info.value)
+        assert "Consumer key is required" in message
+        assert "--consumer-key" in message
+        assert "--secrets-file" in message
+        assert "--secrets-stdin" in message
+        assert "DARAJA_CONSUMER_KEY" in message
+
+    def test_token_command_hides_token_by_default(self, monkeypatch, capsys):
+        from daraja import cli
+
+        class FakeClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def get_access_token(self):
+                return "secret-token-value"
+
+        monkeypatch.setattr(cli, "Mpesa", lambda config: FakeClient())
+        monkeypatch.setenv("DARAJA_CONSUMER_KEY", "env-key")
+        monkeypatch.setenv("DARAJA_CONSUMER_SECRET", "env-secret")
+        cli.cmd_token(type("Args", (), {"env": "sandbox"})())
+        out = capsys.readouterr().out
+        assert "secret-token-value" not in out
+        assert json.loads(out)["token_received"] is True
+
+    def test_token_command_prints_token_with_show_token(self, monkeypatch, capsys):
+        from daraja import cli
+
+        class FakeClient:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def get_access_token(self):
+                return "secret-token-value"
+
+        monkeypatch.setattr(cli, "Mpesa", lambda config: FakeClient())
+        monkeypatch.setenv("DARAJA_CONSUMER_KEY", "env-key")
+        monkeypatch.setenv("DARAJA_CONSUMER_SECRET", "env-secret")
+        cli.cmd_token(type("Args", (), {"env": "sandbox", "show_token": True})())
+        out = capsys.readouterr().out
+        assert json.loads(out)["access_token"] == "secret-token-value"

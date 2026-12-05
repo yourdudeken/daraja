@@ -1,5 +1,5 @@
 import { MpesaApiClient } from "../client/client.js";
-import { resolveStkAuthValues, Validation } from "../utils/index.js";
+import { asCallbackObject, assertResponseContract, resolveStkAuthValues, Validation } from "../utils/index.js";
 import type {
   STKPushRequest,
   STKPushResponse,
@@ -69,7 +69,17 @@ export class STKPushService {
   }
 
   static parseCallback(payload: STKCallbackPayload): STKCallbackResult {
-    const callback = payload.Body.stkCallback;
+    const body = asCallbackObject(payload, "STK callback payload");
+    const stkCallback = asCallbackObject(
+      asCallbackObject(body.Body, "STK callback Body").stkCallback,
+      "STK callback stkCallback",
+    ) as unknown as STKCallbackPayload["Body"]["stkCallback"];
+    assertResponseContract(
+      stkCallback as unknown as Record<string, unknown>,
+      "STK callback stkCallback",
+      ["MerchantRequestID", "CheckoutRequestID", "ResultCode", "ResultDesc"],
+    );
+    const callback = stkCallback;
     const result: STKCallbackResult = {
       success: callback.ResultCode === 0,
       merchantRequestId: callback.MerchantRequestID,

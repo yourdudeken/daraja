@@ -6,7 +6,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from daraja.exceptions import WebhookVerificationError
-from daraja.models import Logger, STKCallbackPayload, _get_logger, _parse_decimal
+from daraja.models import (
+    Logger,
+    STKCallbackPayload,
+    _get_logger,
+    _parse_decimal,
+    parse_typed,
+)
 
 WebhookHandler = Callable[[str, Any], None]
 
@@ -165,7 +171,7 @@ class WebhookManager:
             raise errors[0]
 
     def parse_stk_callback(self, body: dict[str, Any]) -> dict[str, Any]:
-        payload = STKCallbackPayload(**body)
+        payload = parse_typed(STKCallbackPayload, body, label="STK callback")
         callback = payload.Body.stkCallback
         result = {
             "success": callback.ResultCode == 0,

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { MpesaApiClient } from "../../src/client/client.js";
-import { ValidationError } from "../../src/errors/index.js";
+import { AuthenticationError, MpesaAPIError, ValidationError } from "../../src/errors/index.js";
 import type { MpesaConfig } from "../../src/types/index.js";
 import type { SharedTokenCache } from "../../src/utils/token-cache.js";
 
@@ -261,6 +261,67 @@ describe("MpesaApiClient with mocks", () => {
     expect(callArgs.headers?.Authorization).toContain("Bearer test-token");
   });
 
+  it("wraps a malformed JSON response as MpesaAPIError without the raw body", async () => {
+    const client = createTestClient();
+    mockAxiosInstance.get.mockResolvedValueOnce({
+      data: { access_token: "test-token", expires_in: 3600 },
+    });
+    mockAxiosInstance.request.mockResolvedValueOnce({
+      status: 200,
+      data: "{not-json",
+      config: { headers: { "X-Request-ID": "req-parse-1" } },
+    });
+
+    const error = await client
+      .post("/mpesa/stkpush/v1/processrequest", { Amount: 100 })
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(MpesaAPIError);
+    const apiError = error as MpesaAPIError;
+    expect(apiError.message).toBe("Malformed JSON response from M-Pesa API.");
+    expect(apiError.requestId).toBe("req-parse-1");
+    expect(apiError.rawResponse).toBeUndefined();
+    expect(apiError.message).not.toContain("{not-json");
+  });
+
+  it("rejects a non-object JSON response", async () => {
+    const client = createTestClient();
+    mockAxiosInstance.get.mockResolvedValueOnce({
+      data: { access_token: "test-token", expires_in: 3600 },
+    });
+    mockAxiosInstance.request.mockResolvedValueOnce({
+      status: 200,
+      data: ["unexpected"],
+      config: { headers: { "X-Request-ID": "req-parse-2" } },
+    });
+
+    await expect(
+      client.post("/mpesa/stkpush/v1/processrequest", { Amount: 100 }),
+    ).rejects.toThrow("Unexpected non-object JSON response");
+  });
+
+  it("rejects a structurally successful but invalid response payload", async () => {
+    const client = createTestClient();
+    mockAxiosInstance.get.mockResolvedValueOnce({
+      data: { access_token: "test-token", expires_in: 3600 },
+    });
+    mockAxiosInstance.request.mockResolvedValueOnce({
+      status: 200,
+      data: { ResponseCode: "0" },
+      config: { headers: { "X-Request-ID": "req-parse-3" } },
+    });
+
+    const error = await client
+      .post("/mpesa/stkpush/v1/processrequest", { Amount: 100 })
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(ValidationError);
+    const validationError = error as ValidationError;
+    expect(validationError.message).toContain("missing required fields");
+    expect(validationError.message).toContain("MerchantRequestID");
+    expect(validationError.rawResponse).toBeUndefined();
+  });
+
   it("forwards per-operation headers such as Bill Manager appKey to the wire", async () => {
     const client = createTestClient();
 
@@ -312,12 +373,12 @@ describe("MpesaApiClient with mocks", () => {
     expect(mockReq.headers["X-Request-ID"]).toMatch(/^mpesa-/);
   });
 
-  it("should report a 401 and refresh the token only after it is invalidated", async () => {
+  it("invalidates the token on 401 and retries the original request once", async () => {
     const client = createTestClient();
 
     mockAxiosInstance.get
       .mockResolvedValueOnce({
-        data: { access_token: "expired-token", expires_in: 3600 },
+        data: { access_token: "rejected-token", expires_in: 3600 },
       })
       .mockResolvedValueOnce({
         data: { access_token: "fresh-token", expires_in: 3600 },
@@ -331,23 +392,29 @@ describe("MpesaApiClient with mocks", () => {
       })
       .mockResolvedValueOnce({ data: { ResponseCode: "0" } });
 
-    // The failure reaches the caller — it is not swallowed — and the 401 does
-    // not by itself fetch another token: only the call's own auth did.
-    await expect(client.post("/test", {})).rejects.toMatchObject({
-      response: { status: 401 },
-    });
-    expect(mockAxiosInstance.get).toHaveBeenCalledTimes(1);
-    expect(mockAxiosInstance.request).toHaveBeenCalledTimes(1);
-
-    // What the client does own: once the token is invalidated, the next request
-    // authenticates again and carries the new token.
-    await client.invalidateToken();
     await expect(client.post("/test", {})).resolves.toEqual({ ResponseCode: "0" });
     expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2);
+    expect(mockAxiosInstance.request).toHaveBeenCalledTimes(2);
     const retried = mockAxiosInstance.request.mock.calls[1][0] as {
       headers: Record<string, string>;
     };
     expect(retried.headers.Authorization).toBe("Bearer fresh-token");
+  });
+
+  it("surfaces AuthenticationError on a repeated 401 without looping", async () => {
+    const client = createTestClient();
+    mockAxiosInstance.get.mockResolvedValue({
+      data: { access_token: "rejected-token", expires_in: 3600 },
+    });
+    mockAxiosInstance.request.mockRejectedValue({
+      response: { status: 401, data: {} },
+      config: { headers: {} },
+      isAxiosError: true,
+    });
+
+    await expect(client.post("/test", {})).rejects.toBeInstanceOf(AuthenticationError);
+    expect(mockAxiosInstance.get).toHaveBeenCalledTimes(2);
+    expect(mockAxiosInstance.request).toHaveBeenCalledTimes(2);
   });
 
   it("should generate request ID with correct prefix", async () => {

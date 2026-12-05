@@ -117,7 +117,7 @@ describe("Retry policy", () => {
       });
     let businessAttempts = 0;
     nock(BASE)
-      .post(B2C_PATH)
+      .post("/mpesa/probe/v1/resource")
       .times(ALLOWED)
       .reply(function () {
         businessAttempts += 1;
@@ -126,7 +126,7 @@ describe("Retry policy", () => {
 
     const client = createClient(optIn());
     await expect(
-      client.post(B2C_PATH, { OriginatorConversationID: ORIGINATOR, Amount: 1 }, "B2C"),
+      client.post("/mpesa/probe/v1/resource", { OriginatorConversationID: ORIGINATOR, Amount: 1 }, "B2C"),
     ).resolves.toEqual({ ok: true });
     expect(tokenAttempts).toBe(2);
     expect(businessAttempts).toBe(1);
@@ -450,7 +450,15 @@ describe("Retry policy", () => {
         attempts += 1;
         return attempts === 1
           ? [429, { errorMessage: "too many requests" }, { "Retry-After": "2" }]
-          : [200, { ok: true }];
+          : [
+              200,
+              {
+                ConversationID: "convo-1",
+                OriginatorConversationID: ORIGINATOR,
+                ResponseCode: "0",
+                ResponseDescription: "Success",
+              },
+            ];
       });
 
     const client = createClient(
@@ -458,7 +466,7 @@ describe("Retry policy", () => {
     );
     await expect(
       client.post(B2C_PATH, { OriginatorConversationID: ORIGINATOR, Amount: 1 }, "B2C"),
-    ).resolves.toEqual({ ok: true });
+    ).resolves.toMatchObject({ ResponseCode: "0" });
     expect(attempts).toBe(2);
     expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2000);
   });

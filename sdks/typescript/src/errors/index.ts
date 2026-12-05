@@ -1,3 +1,9 @@
+import { redact, scrubSecrets } from "../utils/redaction.js";
+
+function isProductionMode(): boolean {
+  return typeof process !== "undefined" && process.env?.NODE_ENV === "production";
+}
+
 export abstract class MpesaError extends Error {
   public readonly statusCode?: number;
   public readonly requestId?: string;
@@ -20,14 +26,21 @@ export abstract class MpesaError extends Error {
   }
 
   toJSON(): Record<string, unknown> {
-    return {
+    const json: Record<string, unknown> = {
       name: this.name,
-      message: this.message,
+      message: scrubSecrets(this.message),
       statusCode: this.statusCode,
       requestId: this.requestId,
-      rawResponse: this.rawResponse,
-      stack: this.stack,
+      // The raw provider body is untrusted and may echo credentials or PII;
+      // apply the shared policy before it leaves the process (FR-18, AC-23).
+      rawResponse: this.rawResponse === undefined ? undefined : redact(this.rawResponse),
     };
+    // Stack traces are development diagnostics only. Production diagnostics
+    // must not carry them (FR-40, AC-49).
+    if (!isProductionMode() && this.stack !== undefined) {
+      json.stack = scrubSecrets(this.stack);
+    }
+    return json;
   }
 }
 

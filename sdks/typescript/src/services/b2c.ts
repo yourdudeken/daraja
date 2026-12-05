@@ -1,5 +1,5 @@
 import { MpesaApiClient } from "../client/client.js";
-import { resolveInitiatorSecurityValues, Validation } from "../utils/index.js";
+import { asCallbackObject, assertResponseContract, resolveInitiatorSecurityValues, Validation } from "../utils/index.js";
 import type { B2CRequest, B2CResponse, B2CCallbackPayload } from "../types/index.js";
 
 export class B2CService {
@@ -39,7 +39,16 @@ export class B2CService {
     resultDescription: string;
     details?: Record<string, string | number>;
   } {
-    const result = payload.Result;
+    const body = asCallbackObject(payload, "B2C callback payload");
+    const result = asCallbackObject(
+      body.Result,
+      "B2C callback Result",
+    ) as unknown as B2CCallbackPayload["Result"];
+    assertResponseContract(
+      result as unknown as Record<string, unknown>,
+      "B2C callback Result",
+      ["ResultType", "ResultCode", "ResultDesc", "OriginatorConversationID", "ConversationID", "TransactionID"],
+    );
     const details: Record<string, string | number> = {};
 
     if (result.ResultParameters?.ResultParameter) {

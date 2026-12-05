@@ -72,6 +72,13 @@ export interface MpesaConfig {
   tracer?: Tracer;
   sharedTokenCache?: import("../utils/token-cache.js").SharedTokenCache;
   redisUrl?: string;
+  /**
+   * Explicit opt-in to continue with the Redis token cache disabled when it
+   * cannot initialize (FR-25, AC-30). Receives the init error for logging.
+   * Without this hook a `redisUrl` that cannot connect fails fast on first use
+   * instead of silently falling back to per-process tokens.
+   */
+  redisCacheOnInitError?: (error: Error) => void;
 }
 
 export type ResolvedConfig = MpesaConfig & {

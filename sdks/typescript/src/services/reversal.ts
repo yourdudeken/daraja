@@ -1,5 +1,5 @@
 import { MpesaApiClient } from "../client/client.js";
-import { resolveInitiatorSecurityValues, Validation } from "../utils/index.js";
+import { asCallbackObject, assertResponseContract, resolveInitiatorSecurityValues, Validation } from "../utils/index.js";
 import type { ReversalRequest, ReversalResponse, MpesaResult } from "../types/index.js";
 
 export class ReversalService {
@@ -32,7 +32,16 @@ export class ReversalService {
     resultDescription: string;
     originalTransactionId?: string;
   } {
-    const result = payload.Result;
+    const body = asCallbackObject(payload, "reversal callback payload");
+    const result = asCallbackObject(
+      body.Result,
+      "reversal callback Result",
+    ) as unknown as MpesaResult["Result"];
+    assertResponseContract(
+      result as unknown as Record<string, unknown>,
+      "reversal callback Result",
+      ["ResultType", "ResultCode", "ResultDesc", "OriginatorConversationID", "ConversationID", "TransactionID"],
+    );
     const details: Record<string, string | number> = {};
 
     if (result.ResultParameters?.ResultParameter) {

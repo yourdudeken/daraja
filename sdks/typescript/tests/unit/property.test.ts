@@ -53,10 +53,10 @@ describe("Property-based: Masking", () => {
         (data) => {
           const masked = maskSensitiveData(data);
           if ("consumerKey" in masked) {
-            expect(String(masked.consumerKey)).toContain("****");
+            expect(String(masked.consumerKey)).toBe("[REDACTED]");
           }
           if ("Password" in masked) {
-            expect(String(masked.Password)).toContain("****");
+            expect(String(masked.Password)).toBe("[REDACTED]");
           }
           expect(masked.otherField).toBe(data.otherField);
         },

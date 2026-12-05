@@ -1,5 +1,6 @@
 """Tests for daraja.exceptions helpers."""
 
+import pytest
 
 from daraja.exceptions import (
     APIConnectionError,
@@ -8,8 +9,10 @@ from daraja.exceptions import (
     MpesaError,
     RateLimitError,
     TimeoutError,
+    ValidationError,
     is_mpesa_error,
 )
+from daraja.models import STKPushResponse, parse_typed
 
 
 class TestCircuitBreakerOpenError:
@@ -35,6 +38,40 @@ class TestCircuitBreakerOpenError:
         assert daraja.CircuitBreakerOpenError is CircuitBreakerOpenError
         assert FromUtils is CircuitBreakerOpenError
         assert "CircuitBreakerOpenError" in daraja.__all__
+
+
+class TestParseTyped:
+    """FR-14, AC-18, AC-19: wire parsing errors are SDK taxonomy errors."""
+
+    def test_valid_payload_returns_model(self):
+        result = parse_typed(
+            STKPushResponse,
+            {
+                "MerchantRequestID": "m",
+                "CheckoutRequestID": "c",
+                "ResponseCode": "0",
+                "ResponseDescription": "ok",
+                "CustomerMessage": "ok",
+            },
+        )
+        assert result.ResponseCode == "0"
+
+    def test_invalid_payload_is_wrapped_without_values(self):
+        with pytest.raises(ValidationError, match="Invalid response payload") as exc_info:
+            parse_typed(STKPushResponse, {"ResponseCode": "0", "secret": "customer-data"})
+        err = exc_info.value
+        assert err.raw_response is None
+        assert "customer-data" not in str(err)
+        assert err.cause is not None
+
+    def test_non_object_payload_is_rejected(self):
+        with pytest.raises(ValidationError, match="expected a JSON object"):
+            parse_typed(STKPushResponse, ["not", "an", "object"])
+
+    def test_request_id_is_preserved(self):
+        with pytest.raises(ValidationError) as exc_info:
+            parse_typed(STKPushResponse, {}, request_id="req-1")
+        assert exc_info.value.request_id == "req-1"
 
 
 class TestIsMpesaError:
@@ -103,3 +140,29 @@ class TestIsMpesaError:
         second.__cause__ = first
         assert is_mpesa_error(first) is False
         assert is_mpesa_error(second) is False
+
+class TestToDictRedaction:
+    """FR-18/AC-23: serialized errors apply the shared redaction policy."""
+
+    def test_raw_response_secrets_and_pii_are_redacted(self):
+        err = APIConnectionError(
+            "failed token=abc123",
+            raw_response={
+                "consumerSecret": "topsecret",
+                "securityCredential": {"nested": "value"},
+                "phoneNumber": "254712345678",
+                "idNumber": "12345678",
+                "amount": 100,
+            },
+        )
+        data = err.to_dict()
+        assert "topsecret" not in str(data)
+        assert data["raw_response"]["consumerSecret"] == "[REDACTED]"
+        assert data["raw_response"]["securityCredential"] == "[REDACTED]"
+        assert data["raw_response"]["phoneNumber"] == "2547******78"
+        assert data["raw_response"]["idNumber"] == "[REDACTED]"
+        assert data["raw_response"]["amount"] == 100
+        assert "abc123" not in data["message"]
+
+    def test_none_raw_response_stays_none(self):
+        assert MpesaError("boom").to_dict()["raw_response"] is None

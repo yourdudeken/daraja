@@ -8,6 +8,7 @@ import type {
   MpesaResult,
 } from "../types/index.js";
 import { WebhookVerificationError } from "../errors/index.js";
+import { scrubSecrets } from "../utils/redaction.js";
 import { STKPushService } from "../services/stk-push.js";
 import { B2CService } from "../services/b2c.js";
 import { C2BService } from "../services/c2b.js";
@@ -197,7 +198,7 @@ export class WebhookManager {
     for (const result of results) {
       if (result.status === "rejected") {
         const err = result.reason;
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = scrubSecrets(err instanceof Error ? err.message : String(err));
         // Log via console in a structured way without leaking sensitive data
         console.error(JSON.stringify({ level: "ERROR", service: "mpesa-sdk", message: "Webhook handler error", error: msg }));
         errors.push(result.reason);

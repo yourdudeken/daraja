@@ -156,3 +156,16 @@ class TestAccountBalanceParseCallback:
 
         assert result["success"] is True
         assert result["balances"] is None
+
+    def test_rejects_missing_result_object(self):
+        with pytest.raises(ValidationError, match="must contain a Result object"):
+            AccountBalanceService.parse_callback({})
+
+    def test_rejects_invalid_result_shape_without_raw_payload(self):
+        with pytest.raises(ValidationError, match="account balance callback payload") as exc_info:
+            AccountBalanceService.parse_callback(
+                {"Result": {"ResultCode": "0", "ResultDesc": "ok", "secret": "customer-data"}}
+            )
+        err = exc_info.value
+        assert err.raw_response is None
+        assert "customer-data" not in str(err)

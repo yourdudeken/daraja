@@ -1,7 +1,9 @@
 import { Command } from "commander";
 import { MpesaApiClient } from "../../client/client.js";
+import { scrubOutput } from "../../utils/index.js";
 import { MpesaError, ValidationError } from "../../errors/index.js";
 import { resolveStkAuthValues, Validation } from "../../utils/index.js";
+import { requireSecret, resolveSecrets } from "../secrets.js";
 
 function parseIntegerOption(value: string): number {
   const parsed = Number(value);
@@ -25,8 +27,10 @@ function stkErrorPayload(message: string, err: unknown): Record<string, unknown>
 
 export const stkPushCommand = new Command("stk-push")
   .description("Send STK Push payment request")
-  .requiredOption("--consumer-key <key>", "M-Pesa consumer key")
-  .requiredOption("--consumer-secret <secret>", "M-Pesa consumer secret")
+  .option("--consumer-key <key>", "M-Pesa consumer key (or DARAJA_CONSUMER_KEY)")
+  .option("--consumer-secret <secret>", "M-Pesa consumer secret (or DARAJA_CONSUMER_SECRET)")
+  .option("--secrets-file <path>", "JSON file with consumerKey/consumerSecret/passkey/password")
+  .option("--secrets-stdin", "Read the JSON secrets document from stdin")
   .requiredOption("--shortcode <code>", "Business shortcode", (value) => parseIntegerOption(value))
   .option("--passkey <key>", "M-Pesa passkey (or supply --password and --timestamp)")
   .option("--password <password>", "Explicit STK Password (requires --timestamp)")
@@ -38,26 +42,33 @@ export const stkPushCommand = new Command("stk-push")
   .option("--reference <ref>", "Account reference", "cli-test")
   .option("--description <desc>", "Transaction description", "CLI payment")
   .action(async (opts: {
-    consumerKey: string; consumerSecret: string; shortcode: number;
-    passkey?: string; password?: string; timestamp?: string;
+    consumerKey?: string; consumerSecret?: string; secretsFile?: string; secretsStdin?: boolean;
+    shortcode: number; passkey?: string; password?: string; timestamp?: string;
     phone: number; amount: number; env: string; callback: string;
     reference: string; description: string;
   }) => {
-    const client = new MpesaApiClient({
-      consumerKey: opts.consumerKey,
-      consumerSecret: opts.consumerSecret,
-      environment: opts.env as "sandbox" | "production",
-      passkey: opts.passkey,
-    });
     try {
+      const secrets = resolveSecrets(opts, opts);
+      const consumerKey = requireSecret(
+        secrets.consumerKey, "Consumer key", "consumerKey", "--consumer-key",
+      );
+      const consumerSecret = requireSecret(
+        secrets.consumerSecret, "Consumer secret", "consumerSecret", "--consumer-secret",
+      );
+      const client = new MpesaApiClient({
+        consumerKey,
+        consumerSecret,
+        environment: opts.env as "sandbox" | "production",
+        passkey: secrets.passkey,
+      });
       Validation.positiveNumber(opts.shortcode, "BusinessShortCode");
       Validation.positiveNumber(opts.phone, "PhoneNumber");
       Validation.positiveNumber(opts.amount, "Amount");
       const auth = resolveStkAuthValues(
         opts.shortcode,
-        opts.password,
+        secrets.password,
         opts.timestamp,
-        opts.passkey,
+        secrets.passkey,
       );
       const result = await client.post("/mpesa/stkpush/v1/processrequest", {
         BusinessShortCode: opts.shortcode,
@@ -72,7 +83,7 @@ export const stkPushCommand = new Command("stk-push")
         Password: auth.Password,
         Timestamp: auth.Timestamp,
       });
-      console.log(JSON.stringify(result, null, 2));
+      console.log(JSON.stringify(scrubOutput(result), null, 2));
     } catch (err: unknown) {
       console.error(JSON.stringify(stkErrorPayload("STK Push failed", err)));
       process.exit(1);
@@ -81,8 +92,10 @@ export const stkPushCommand = new Command("stk-push")
 
 export const stkQueryCommand = new Command("stk-query")
   .description("Query STK Push status")
-  .requiredOption("--consumer-key <key>", "M-Pesa consumer key")
-  .requiredOption("--consumer-secret <secret>", "M-Pesa consumer secret")
+  .option("--consumer-key <key>", "M-Pesa consumer key (or DARAJA_CONSUMER_KEY)")
+  .option("--consumer-secret <secret>", "M-Pesa consumer secret (or DARAJA_CONSUMER_SECRET)")
+  .option("--secrets-file <path>", "JSON file with consumerKey/consumerSecret/passkey/password")
+  .option("--secrets-stdin", "Read the JSON secrets document from stdin")
   .requiredOption("--shortcode <code>", "Business shortcode", (value) => parseIntegerOption(value))
   .option("--passkey <key>", "M-Pesa passkey (or supply --password and --timestamp)")
   .option("--password <password>", "Explicit STK Password (requires --timestamp)")
@@ -90,23 +103,30 @@ export const stkQueryCommand = new Command("stk-query")
   .requiredOption("--checkout-id <id>", "CheckoutRequestID from STK push")
   .option("--env <environment>", "sandbox or production", "sandbox")
   .action(async (opts: {
-    consumerKey: string; consumerSecret: string; shortcode: number;
-    passkey?: string; password?: string; timestamp?: string;
+    consumerKey?: string; consumerSecret?: string; secretsFile?: string; secretsStdin?: boolean;
+    shortcode: number; passkey?: string; password?: string; timestamp?: string;
     checkoutId: string; env: string;
   }) => {
-    const client = new MpesaApiClient({
-      consumerKey: opts.consumerKey,
-      consumerSecret: opts.consumerSecret,
-      environment: opts.env as "sandbox" | "production",
-      passkey: opts.passkey,
-    });
     try {
+      const secrets = resolveSecrets(opts, opts);
+      const consumerKey = requireSecret(
+        secrets.consumerKey, "Consumer key", "consumerKey", "--consumer-key",
+      );
+      const consumerSecret = requireSecret(
+        secrets.consumerSecret, "Consumer secret", "consumerSecret", "--consumer-secret",
+      );
+      const client = new MpesaApiClient({
+        consumerKey,
+        consumerSecret,
+        environment: opts.env as "sandbox" | "production",
+        passkey: secrets.passkey,
+      });
       Validation.positiveNumber(opts.shortcode, "BusinessShortCode");
       const auth = resolveStkAuthValues(
         opts.shortcode,
-        opts.password,
+        secrets.password,
         opts.timestamp,
-        opts.passkey,
+        secrets.passkey,
       );
       const result = await client.post("/mpesa/stkpushquery/v1/query", {
         BusinessShortCode: opts.shortcode,
@@ -114,7 +134,7 @@ export const stkQueryCommand = new Command("stk-query")
         Timestamp: auth.Timestamp,
         CheckoutRequestID: opts.checkoutId,
       });
-      console.log(JSON.stringify(result, null, 2));
+      console.log(JSON.stringify(scrubOutput(result), null, 2));
     } catch (err: unknown) {
       console.error(JSON.stringify(stkErrorPayload("STK Query failed", err)));
       process.exit(1);

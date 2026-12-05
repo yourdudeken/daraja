@@ -171,4 +171,28 @@ describe("AccountBalanceService", () => {
       );
     });
   });
+
+  describe("parseCallback", () => {
+    it("rejects a payload without a Result object", () => {
+      expect(() => AccountBalanceService.parseCallback({} as never)).toThrow(
+        ValidationError,
+      );
+    });
+
+    it("does not echo callback values in the validation message", () => {
+      const error = (() => {
+        try {
+          AccountBalanceService.parseCallback({
+            Result: { ResultCode: 0, ResultDesc: "ok", secret: "customer-data" },
+          } as never);
+          return undefined;
+        } catch (err) {
+          return err;
+        }
+      })();
+
+      expect(error).toBeInstanceOf(ValidationError);
+      expect((error as Error).message).not.toContain("customer-data");
+    });
+  });
 });

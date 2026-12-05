@@ -14,7 +14,7 @@ import json
 
 import pytest
 
-from daraja.exceptions import WebhookVerificationError
+from daraja.exceptions import ValidationError, WebhookVerificationError
 from daraja.middleware import create_fastapi_router
 from daraja.middleware.django import create_django_view
 from daraja.middleware.flask import create_flask_blueprint
@@ -253,3 +253,15 @@ class TestMiddlewareFailClosed:
         response = view(request)
         assert response.status_code == 401
         assert handled == []
+
+
+class TestStkCallbackParsing:
+    """FR-14, AC-18: malformed callback bodies stay inside the SDK taxonomy."""
+
+    def test_malformed_stk_callback_is_a_validation_error(self) -> None:
+        manager = WebhookManager()
+        with pytest.raises(ValidationError, match="STK callback") as exc_info:
+            manager.parse_stk_callback({"Body": {"stkCallback": {"secret": "customer-data"}}})
+        err = exc_info.value
+        assert err.raw_response is None
+        assert "customer-data" not in str(err)

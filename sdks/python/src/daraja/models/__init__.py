@@ -11,6 +11,9 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic import (
+    ValidationError as PydanticValidationError,
+)
 
 from daraja.exceptions import ValidationError
 
@@ -66,6 +69,54 @@ def to_wire_dict(request: BaseModel) -> dict[str, Any]:
     optional fields are omitted rather than emitted as JSON ``null``.
     """
     return request.model_dump(exclude_none=True)
+
+
+def _safe_validation_summary(exc: PydanticValidationError) -> str:
+    """Summarize a pydantic error without echoing payload values.
+
+    Only the failing field locations and pydantic error kinds are included, so
+    a malformed callback body cannot leak customer data through an exception
+    message or log line (FR-14, AC-18, AC-19).
+    """
+    parts: list[str] = []
+    for error in exc.errors()[:5]:
+        location = ".".join(str(item) for item in error.get("loc", ()))
+        kind = str(error.get("type", "invalid"))
+        parts.append(f"{location}: {kind}" if location else kind)
+    return "; ".join(parts)
+
+
+def parse_typed(
+    model: type[RequestModel],
+    data: Any,
+    *,
+    label: str = "response",
+    request_id: str | None = None,
+) -> RequestModel:
+    """Validate a wire payload into ``model`` or raise an SDK taxonomy error.
+
+    Raw pydantic ``ValidationError`` and ``TypeError`` from model construction
+    must not escape the SDK boundary (FR-14, AC-18, AC-19). The message names
+    the payload kind, model, and failing field locations only; it never includes
+    payload values, and ``raw_response`` is deliberately left unset so an
+    unredacted body is not attached to the error.
+    """
+    if not isinstance(data, dict):
+        raise ValidationError(
+            f"Invalid {label} payload for {model.__name__}: expected a JSON object.",
+            request_id=request_id,
+        )
+    try:
+        return model.model_validate(data)
+    except PydanticValidationError as exc:
+        summary = _safe_validation_summary(exc)
+        message = f"Invalid {label} payload for {model.__name__}"
+        message = f"{message}: {summary}" if summary else f"{message}."
+        raise ValidationError(
+            message,
+            request_id=request_id,
+            cause=exc,
+        ) from exc
 
 
 class RetryConfig(BaseModel):

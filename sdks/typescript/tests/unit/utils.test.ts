@@ -17,6 +17,7 @@ import { join } from "node:path";
 import {
   generateTimestamp,
   generatePassword,
+  generateSecurityCredential,
   maskSensitiveData,
   isPhoneNumberValid,
   formatPhoneNumber,
@@ -89,15 +90,15 @@ describe("Utils", () => {
   });
 
   describe("maskSensitiveData", () => {
-    it("should mask sensitive fields", () => {
+    it("should fully redact sensitive fields via the shared policy", () => {
       const data = {
         consumerKey: "abc12345",
         Password: "secretpassword",
         otherField: "visible",
       };
       const masked = maskSensitiveData(data);
-      expect(masked.consumerKey).toMatch(/^abc1/);
-      expect(masked.consumerKey).toContain("****");
+      expect(masked.consumerKey).toBe("[REDACTED]");
+      expect(masked.Password).toBe("[REDACTED]");
       expect(masked.otherField).toBe("visible");
     });
   });
@@ -200,14 +201,24 @@ describe("RedisTokenCache", () => {
     );
   });
 
-  it("returns null when redis is unavailable", async () => {
+  it("fails fast by default when redis cannot initialize", async () => {
     const cache = new RedisTokenCache("redis://localhost:1");
-    // Wait for init to fail
-    await new Promise((r) => setTimeout(r, 50));
+    await expect(cache.get("key")).rejects.toBeInstanceOf(Error);
+    await expect(cache.set("key", "token", 60)).rejects.toBeInstanceOf(Error);
+    await cache.disconnect();
+  });
+
+  it("continues cache-disabled only with an explicit init-error hook", async () => {
+    const errors: Error[] = [];
+    const cache = new RedisTokenCache("redis://localhost:1", {
+      onInitError: (error) => errors.push(error),
+    });
+
     expect(await cache.get("key")).toBeNull();
     expect(await cache.getEntry("key")).toBeNull();
     await cache.set("key", "token", 60);
     await cache.del("key");
+    expect(errors.length).toBe(1);
     await cache.disconnect();
   });
 
@@ -765,6 +776,24 @@ describe("getCertificate", () => {
   it("returns production certificate", () => {
     const cert = getCertificate("production");
     expect(cert).toContain("BEGIN CERTIFICATE");
+  });
+});
+
+describe("generateSecurityCredential", () => {
+  it("fails fast on the expired vendored certificates (FR-23/AC-28)", () => {
+    // The bundled certificates are expired; generating a credential must throw
+    // with an actionable message instead of emitting an unusable value.
+    for (const environment of ["sandbox", "production"] as const) {
+      expect(() =>
+        generateSecurityCredential("Safaricom123!!", getCertificate(environment)),
+      ).toThrow(ValidationError);
+      expect(() =>
+        generateSecurityCredential("Safaricom123!!", getCertificate(environment)),
+      ).toThrow(/expired/);
+      expect(() =>
+        generateSecurityCredential("Safaricom123!!", getCertificate(environment)),
+      ).toThrow(/docs\/security\/certificate-provenance\.md/);
+    }
   });
 });
 

@@ -113,9 +113,22 @@ jobs:
             fi
           fi
 
+  certificate-gate:
+    name: Certificate provenance and expiry
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install certificate parser
+        run: pip install cryptography
+      - name: Verify vendored M-Pesa certificates (hard fail on expiry)
+        run: python scripts/check_certificates.py
+
   publish-typescript:
     name: Publish TypeScript SDK
-    needs: detect
+    needs: [detect, certificate-gate]
     if: needs.detect.outputs.typescript_release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -150,7 +163,7 @@ jobs:
 
   publish-python:
     name: Publish Python SDK
-    needs: detect
+    needs: [detect, certificate-gate]
     if: needs.detect.outputs.python_release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -195,7 +208,7 @@ jobs:
   publish-docker:
     name: Publish MCP Docker image
     runs-on: ubuntu-latest
-    needs: detect
+    needs: [detect, certificate-gate]
     if: needs.detect.outputs.mcp_release == 'true'
     permissions:
       contents: write

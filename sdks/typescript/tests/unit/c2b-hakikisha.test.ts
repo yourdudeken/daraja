@@ -53,6 +53,29 @@ describe("C2BHakikishaHandler", () => {
       expect(payload.errorMessage).toBeTruthy();
     });
 
+    it("rejects non-canonical Basic encodings with 401", () => {
+      const handler = createHandler();
+      const valid = basic("partner-user", "partner-pass");
+      const encoded = valid.slice("Basic ".length);
+      const withSpace = `${encoded.slice(0, 4)} ${encoded.slice(4)}`;
+      const malformed = [
+        `basic ${encoded}`, // scheme is case-sensitive canonical
+        `Basic ${encoded} extra`,
+        `Basic ${withSpace}`,
+        "Basic -_8=", // base64url alphabet
+        "Basic AB==", // trailing bits are not canonical
+        "Basic //4=", // decodes to invalid UTF-8
+        "Basic dTpwcA", // missing required padding
+        "Basic dTpwcA===", // excessive padding
+      ];
+
+      for (const header of malformed) {
+        const [payload, status] = handler.tokenEndpoint(header);
+        expect(status, header).toBe(401);
+        expect(payload.errorMessage, header).toBeTruthy();
+      }
+    });
+
     it("rejects wrong credentials with 401", () => {
       const handler = createHandler();
 

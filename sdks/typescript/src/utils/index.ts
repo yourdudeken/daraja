@@ -1,6 +1,8 @@
 import { publicEncrypt, X509Certificate, constants } from "node:crypto";
 import type { Logger } from "../types/index.js";
 import { ValidationError } from "../errors/index.js";
+import { redact, scrubSecrets } from "./redaction.js";
+export { redact, scrubOutput, scrubSecrets } from "./redaction.js";
 export { StructuredLogger } from "./structured-logger.js";
 export type { StructuredLoggerConfig, LogLevel } from "./structured-logger.js";
 
@@ -107,6 +109,19 @@ export function generateSecurityCredential(
   certificate: string,
 ): string {
   const cert = new X509Certificate(certificate);
+  // An expired certificate cannot protect a security credential: fail fast with
+  // an actionable message instead of emitting a silently unusable value
+  // (FR-23, AC-28, NFR-08). The bundled certificate expiry is also enforced in
+  // CI/release by `scripts/check_certificates.py`.
+  const expiredAt = cert.validToDate;
+  if (expiredAt.getTime() <= Date.now()) {
+    throw new ValidationError(
+      `M-Pesa certificate expired on ${expiredAt.toISOString().slice(0, 10)} and cannot ` +
+        "generate a SecurityCredential. Replace the vendored certificate with the " +
+        "current official Daraja certificate (see docs/security/certificate-provenance.md) " +
+        "before configuring initiatorPassword.",
+    );
+  }
   const base64Password = Buffer.from(password).toString("base64");
   const encrypted = publicEncrypt(
     { key: cert.publicKey, padding: constants.RSA_PKCS1_PADDING },
@@ -116,67 +131,10 @@ export function generateSecurityCredential(
 }
 
 export function maskSensitiveData(data: Record<string, unknown>): Record<string, unknown> {
-  const sensitiveKeys = [
-    "consumerKey",
-    "consumerSecret",
-    "Password",
-    "password",
-    "passkey",
-    "security_credential",
-    "securityCredential",
-    "SecurityCredential",
-    "InitiatorPassword",
-    "initiatorPassword",
-    "access_token",
-    "accessToken",
-    "bearer",
-    "authorization",
-    "Authorization",
-    "x-api-key",
-  ];
-
-  const maskValue = (value: unknown): unknown => {
-    if (value && typeof value === "object" && !Array.isArray(value)) {
-      return maskSensitiveData(value as Record<string, unknown>);
-    }
-    if (Array.isArray(value)) {
-      return value.map((v) => maskValue(v));
-    }
-    return value;
-  };
-
-  if (!data || typeof data !== "object") {
-    return data as Record<string, unknown>;
-  }
-  const masked: Record<string, unknown> = { ...data };
-  for (const key of sensitiveKeys) {
-    if (key in masked) {
-      const val = masked[key];
-      if (typeof val === "string") {
-        if (val.length > 4) {
-          masked[key] = `${val.slice(0, 4)}****`;
-        } else {
-          masked[key] = "****";
-        }
-      } else {
-        masked[key] = "[REDACTED]";
-      }
-    }
-  }
-  for (const k of Object.keys(masked)) {
-    const lower = k.toLowerCase();
-    if (lower.includes("token") || lower.includes("secret") || lower.includes("pass") || lower.includes("auth")) {
-      const val = masked[k];
-      if (typeof val === "string") {
-        masked[k] = val.length > 4 ? `${val.slice(0, 4)}****` : "****";
-      } else {
-        masked[k] = "[REDACTED]";
-      }
-    } else if (masked[k] && typeof masked[k] === "object") {
-      masked[k] = maskValue(masked[k]);
-    }
-  }
-  return masked;
+  // Backwards-compatible entry point that now applies the shared policy:
+  // secret subtrees are fully removed rather than partially shown, and PII is
+  // redacted/masked consistently across SDK logs, errors, and telemetry.
+  return redact(data) as Record<string, unknown>;
 }
 
 export function isPhoneNumberValid(phone: number | string): boolean {
@@ -240,11 +198,15 @@ export const noopLogger: Logger = {
 };
 
 export function createConsoleLogger(name = "mpesa-sdk"): Logger {
+  // Route metadata through the shared redactor so the default console logger
+  // cannot leak secrets/PII into stdout/stderr (FR-18, FR-22, NFR-03).
+  const safe = (meta: unknown): unknown => (meta === undefined ? "" : redact(meta));
+  const scrub = (msg: string): string => scrubSecrets(msg);
   return {
-    debug: (msg, meta) => console.debug(`[${name}] DEBUG: ${msg}`, meta ?? ""),
-    info: (msg, meta) => console.info(`[${name}] INFO: ${msg}`, meta ?? ""),
-    warn: (msg, meta) => console.warn(`[${name}] WARN: ${msg}`, meta ?? ""),
-    error: (msg, meta) => console.error(`[${name}] ERROR: ${msg}`, meta ?? ""),
+    debug: (msg, meta) => console.debug(`[${name}] DEBUG: ${scrub(msg)}`, safe(meta)),
+    info: (msg, meta) => console.info(`[${name}] INFO: ${scrub(msg)}`, safe(meta)),
+    warn: (msg, meta) => console.warn(`[${name}] WARN: ${scrub(msg)}`, safe(meta)),
+    error: (msg, meta) => console.error(`[${name}] ERROR: ${scrub(msg)}`, safe(meta)),
   };
 }
 
@@ -356,6 +318,13 @@ export function classifyC2BCallback(
 }
 
 export { getCertificate } from "./certificates.js";
+export {
+  asCallbackObject,
+  assertObjectResponse,
+  assertResponseContract,
+  isPlainObject,
+} from "./response.js";
+export type { ResponseContext } from "./response.js";
 export type { MetricsCollector, MpesaMetrics } from "./metrics.js";
 export {
   NoopMetricsCollector,

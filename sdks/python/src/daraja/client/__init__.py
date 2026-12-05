@@ -87,6 +87,7 @@ from daraja.models import (
     TransactionStatusRequest,
     TransactionStatusResponse,
     _get_logger,
+    parse_typed,
     to_wire_dict,
 )
 from daraja.services import bill_manager_headers, validate_b2c_request
@@ -583,7 +584,25 @@ class Mpesa:
                     raw_response=exc.response.text,
                 ) from exc
 
-            json_result = cast(dict[str, Any], response.json())
+            try:
+                parsed = response.json()
+            except ValueError as exc:
+                # The response body is intentionally not attached: a parse
+                # failure must not echo raw bytes into the error (FR-14,
+                # AC-18, AC-19).
+                raise MpesaAPIError(
+                    "Malformed JSON response from M-Pesa API.",
+                    status_code=response.status_code,
+                    request_id=request_id,
+                    cause=exc,
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise MpesaAPIError(
+                    "Unexpected non-object JSON response from M-Pesa API.",
+                    status_code=response.status_code,
+                    request_id=request_id,
+                )
+            json_result = cast(dict[str, Any], parsed)
             if idempotency_key and idempotency_store is not None:
                 idempotency_store.set(idempotency_key, json_result, 86400_000)
             self._logger.debug(
@@ -738,7 +757,7 @@ class Mpesa:
         request.Password = password
         request.Timestamp = timestamp
         result = self._post("STK_PUSH", to_wire_dict(request))
-        return STKPushResponse(**result)
+        return parse_typed(STKPushResponse, result)
 
     def stk_query(self, request: STKQueryRequest | dict[str, Any]) -> STKQueryResponse:
         if isinstance(request, dict):
@@ -752,19 +771,19 @@ class Mpesa:
         request.Password = password
         request.Timestamp = timestamp
         result = self._post("STK_QUERY", to_wire_dict(request))
-        return STKQueryResponse(**result)
+        return parse_typed(STKQueryResponse, result)
 
     def c2b_register_url(self, request: C2BRegisterURLRequest | dict[str, Any]) -> C2BResponse:
         if isinstance(request, dict):
             request = C2BRegisterURLRequest(**request)
         result = self._post("C2B_REGISTER_URL", to_wire_dict(request))
-        return C2BResponse(**result)
+        return parse_typed(C2BResponse, result)
 
     def c2b_simulate(self, request: C2BSimulateRequest | dict[str, Any]) -> C2BResponse:
         if isinstance(request, dict):
             request = C2BSimulateRequest(**request)
         result = self._post("C2B_SIMULATE", to_wire_dict(request))
-        return C2BResponse(**result)
+        return parse_typed(C2BResponse, result)
 
     def b2c(self, request: B2CRequest | dict[str, Any]) -> B2CResponse:
         if isinstance(request, dict):
@@ -778,7 +797,7 @@ class Mpesa:
                 request.InitiatorName = self._config.initiator_name
         validate_b2c_request(request)
         result = self._post("B2C", to_wire_dict(request))
-        return B2CResponse(**result)
+        return parse_typed(B2CResponse, result)
 
     def reversal(self, request: ReversalRequest | dict[str, Any]) -> ReversalResponse:
         if isinstance(request, dict):
@@ -791,7 +810,7 @@ class Mpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = self._post("REVERSAL", to_wire_dict(request))
-        return ReversalResponse(**result)
+        return parse_typed(ReversalResponse, result)
 
     def transaction_status(
         self, request: TransactionStatusRequest | dict[str, Any]
@@ -811,7 +830,7 @@ class Mpesa:
         # serialized data so exactly-one is enforced at the call boundary.
         request = TransactionStatusRequest(**data)
         result = self._post("TRANSACTION_STATUS", to_wire_dict(request))
-        return TransactionStatusResponse(**result)
+        return parse_typed(TransactionStatusResponse, result)
 
     def account_balance(
         self, request: AccountBalanceRequest | dict[str, Any]
@@ -826,13 +845,13 @@ class Mpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = self._post("ACCOUNT_BALANCE", to_wire_dict(request))
-        return AccountBalanceResponse(**result)
+        return parse_typed(AccountBalanceResponse, result)
 
     def dynamic_qr(self, request: DynamicQRRequest | dict[str, Any]) -> DynamicQRResponse:
         if isinstance(request, dict):
             request = DynamicQRRequest(**request)
         result = self._post("DYNAMIC_QR", to_wire_dict(request))
-        return DynamicQRResponse(**result)
+        return parse_typed(DynamicQRResponse, result)
 
     @property
     def webhooks(self) -> WebhookManager:
@@ -908,7 +927,7 @@ class Mpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = self._post("B2B", to_wire_dict(request))
-        return BusinessGoodsResponse(**result)
+        return parse_typed(BusinessGoodsResponse, result)
 
     def business_pay_bill(
         self, request: BusinessPayBillRequest | dict[str, Any]
@@ -923,7 +942,7 @@ class Mpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = self._post("B2B", to_wire_dict(request))
-        return BusinessGoodsResponse(**result)
+        return parse_typed(BusinessGoodsResponse, result)
 
     def query_org_info(
         self, request: QueryOrgInfoRequest | dict[str, Any]
@@ -931,7 +950,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = QueryOrgInfoRequest(**request)
         result = self._post("QUERY_ORG_INFO", to_wire_dict(request))
-        return QueryOrgInfoResponse(**result)
+        return parse_typed(QueryOrgInfoResponse, result)
 
     def imsi_query(
         self, request: IMSIRequest | dict[str, Any]
@@ -939,7 +958,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = IMSIRequest(**request)
         result = self._post("IMSI", to_wire_dict(request))
-        return IMSIResponse(**result)
+        return parse_typed(IMSIResponse, result)
 
     def imsi_v2_query(
         self, request: IMSIV2Request | dict[str, Any]
@@ -947,7 +966,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = IMSIV2Request(**request)
         result = self._post("IMSI_V2", to_wire_dict(request))
-        return IMSIV2Response(**result)
+        return parse_typed(IMSIV2Response, result)
 
     def iot_manage(
         self, request: IoTSIMRequest | dict[str, Any]
@@ -955,7 +974,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = IoTSIMRequest(**request)
         result = self._post("IOT_MANAGE", to_wire_dict(request))
-        return IoTSIMResponse(**result)
+        return parse_typed(IoTSIMResponse, result)
 
     @property
     def business_goods_service(self) -> BusinessGoodsService:
@@ -1003,7 +1022,7 @@ class Mpesa:
             if not request.InitiatorName and self._config.initiator_name:
                 request.InitiatorName = self._config.initiator_name
         result = self._post("B2POCHI", to_wire_dict(request))
-        return B2PochiResponse(**result)
+        return parse_typed(B2PochiResponse, result)
 
     def lipa_na_bonga_calculate(
         self, request: LipaNaBongaCalculateRequest | dict[str, Any]
@@ -1011,7 +1030,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = LipaNaBongaCalculateRequest(**request)
         result = self._post("LIPA_NA_BONGA_CALCULATE", to_wire_dict(request))
-        return LipaNaBongaCalculateResponse(**result)
+        return parse_typed(LipaNaBongaCalculateResponse, result)
 
     def lipa_na_bonga_redeem(
         self, request: LipaNaBongaRedeemRequest | dict[str, Any]
@@ -1019,7 +1038,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = LipaNaBongaRedeemRequest(**request)
         result = self._post("LIPA_NA_BONGA_REDEEM", to_wire_dict(request))
-        return LipaNaBongaRedeemResponse(**result)
+        return parse_typed(LipaNaBongaRedeemResponse, result)
 
     def pull_transactions_register(
         self, request: PullTransactionsRegisterRequest | dict[str, Any]
@@ -1027,7 +1046,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = PullTransactionsRegisterRequest(**request)
         result = self._post("PULL_TRANSACTIONS_REGISTER", to_wire_dict(request))
-        return PullTransactionsRegisterResponse(**result)
+        return parse_typed(PullTransactionsRegisterResponse, result)
 
     def pull_transactions_query(
         self, request: PullTransactionsQueryRequest | dict[str, Any]
@@ -1035,24 +1054,24 @@ class Mpesa:
         if isinstance(request, dict):
             request = PullTransactionsQueryRequest(**request)
         result = self._post("PULL_TRANSACTIONS_QUERY", to_wire_dict(request))
-        return PullTransactionsQueryResponse(**result)
+        return parse_typed(PullTransactionsQueryResponse, result)
 
     def swap(self, request: SwapRequest | dict[str, Any]) -> SwapResponse:
         if isinstance(request, dict):
             request = SwapRequest(**request)
         result = self._post("SWAP", to_wire_dict(request))
-        return SwapResponse(**result)
+        return parse_typed(SwapResponse, result)
 
     def bill_manager(self, request: dict[str, Any]) -> BillManagerResponse:
         headers = bill_manager_headers(self._config.bill_manager_app_key)
         result = self._post("BILL_MANAGER", request, headers=headers)
-        return BillManagerResponse(**result)
+        return parse_typed(BillManagerResponse, result)
 
     def b2b_express(self, request: B2BExpressRequest | dict[str, Any]) -> B2BExpressResponse:
         if isinstance(request, dict):
             request = B2BExpressRequest(**request)
         result = self._post("B2B_EXPRESS", to_wire_dict(request))
-        return B2BExpressResponse(**result)
+        return parse_typed(B2BExpressResponse, result)
 
     def b2c_account_top_up(
         self, request: B2CAccountTopUpRequest | dict[str, Any]
@@ -1067,13 +1086,13 @@ class Mpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = self._post("B2C_ACCOUNT_TOP_UP", to_wire_dict(request))
-        return B2CAccountTopUpResponse(**result)
+        return parse_typed(B2CAccountTopUpResponse, result)
 
     def ratiba(self, request: RatibaRequest | dict[str, Any]) -> RatibaResponse:
         if isinstance(request, dict):
             request = RatibaRequest(**request)
         result = self._post("RATIBA", to_wire_dict(request))
-        return RatibaResponse(**result)
+        return parse_typed(RatibaResponse, result)
 
     def tax_remittance(
         self, request: TaxRemittanceRequest | dict[str, Any]
@@ -1088,7 +1107,7 @@ class Mpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = self._post("TAX_REMITTANCE", to_wire_dict(request))
-        return TaxRemittanceResponse(**result)
+        return parse_typed(TaxRemittanceResponse, result)
 
     def mobile_center_fetch_offers(
         self, request: MobileCenterFetchOffersRequest | dict[str, Any]
@@ -1096,7 +1115,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = MobileCenterFetchOffersRequest(**request)
         result = self._get("MOBILE_CENTER_FETCH_OFFERS", {"msisdn": request.msisdn})
-        return MobileCenterFetchOffersResponse(**result)
+        return parse_typed(MobileCenterFetchOffersResponse, result)
 
     def mobile_center_purchase(
         self, request: MobileCenterPurchaseRequest | dict[str, Any]
@@ -1104,7 +1123,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = MobileCenterPurchaseRequest(**request)
         result = self._post("MOBILE_CENTER_PURCHASE", to_wire_dict(request))
-        return MobileCenterPurchaseResponse(**result)
+        return parse_typed(MobileCenterPurchaseResponse, result)
 
     def mobile_center_status(
         self, request: MobileCenterStatusRequest | dict[str, Any]
@@ -1115,13 +1134,13 @@ class Mpesa:
             "MOBILE_CENTER_STATUS",
             {"id": request.id, "serviceAccountId": request.serviceAccountId},
         )
-        return MobileCenterStatusResponse(**result)
+        return parse_typed(MobileCenterStatusResponse, result)
 
     def age_on_network(self, request: AgeOnNetworkRequest | dict[str, Any]) -> AgeOnNetworkResponse:
         if isinstance(request, dict):
             request = AgeOnNetworkRequest(**request)
         result = self._post("AGE_ON_NETWORK", to_wire_dict(request))
-        return AgeOnNetworkResponse(**result)
+        return parse_typed(AgeOnNetworkResponse, result)
 
     def mobile_number_validation(
         self, request: MobileNumberValidationRequest | dict[str, Any]
@@ -1129,7 +1148,7 @@ class Mpesa:
         if isinstance(request, dict):
             request = MobileNumberValidationRequest(**request)
         result = self._post("MOBILE_NUMBER_VALIDATION", to_wire_dict(request))
-        return MobileNumberValidationResponse(**result)
+        return parse_typed(MobileNumberValidationResponse, result)
 
     def b2c_hakikisha(
         self, request: B2CHakikishaRequest | dict[str, Any]

@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { TextDecoder } from "node:util";
 import type {
   C2BHakikishaRequest,
   C2BHakikishaResponse,
@@ -89,7 +90,7 @@ export class C2BHakikishaHandler {
 
     let decoded: string;
     try {
-      decoded = Buffer.from(authorization.slice("Basic ".length), "base64").toString("utf8");
+      decoded = decodeCanonicalBasic(authorization);
     } catch {
       return [{ error: "unauthorized", errorMessage: "Invalid Basic credentials." }, 401];
     }
@@ -196,8 +197,35 @@ export class C2BHakikishaHandler {
   }
 }
 
-function parseRequest(body: Record<string, unknown>): C2BHakikishaRequest | null {
-  const { requestId, timestamp, accountNumber, shortcode } = body;
+/**
+ * Decode a canonical `Basic <base64>` credential header.
+ *
+ * `Buffer.from(value, "base64")` silently ignores invalid characters, accepts
+ * missing/extra padding, and tolerates non-canonical trailing bits. FR-21
+ * requires strict canonical input, so this validates the alphabet, padding,
+ * round-trip encoding, and UTF-8 decoding before returning the credentials.
+ *
+ * Throws when the encoding is malformed or non-canonical.
+ */
+function decodeCanonicalBasic(authorization: string): string {
+  const encoded = authorization.slice("Basic ".length);
+  if (encoded.length === 0 || encoded.length % 4 !== 0) {
+    throw new Error("Non-canonical base64 length");
+  }
+  // Standard base64 alphabet only; padding, if present, only at the end.
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+    throw new Error("Invalid base64 alphabet or padding");
+  }
+  const buffer = Buffer.from(encoded, "base64");
+  // Reject non-canonical forms (e.g. `AB==` whose trailing bits are dropped
+  // by permissive decoders but which does not round-trip).
+  if (buffer.toString("base64") !== encoded) {
+    throw new Error("Non-canonical base64 encoding");
+  }
+  return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+}
+
+function parseRequest(body: Record<string, unknown>): C2BHakikishaRequest | null {  const { requestId, timestamp, accountNumber, shortcode } = body;
   if (
     typeof requestId !== "string" ||
     typeof timestamp !== "string" ||

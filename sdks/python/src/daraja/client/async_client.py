@@ -83,6 +83,7 @@ from daraja.models import (
     TransactionStatusRequest,
     TransactionStatusResponse,
     _get_logger,
+    parse_typed,
     to_wire_dict,
 )
 from daraja.services import (
@@ -592,7 +593,25 @@ class AsyncMpesa:
                     raw_response=exc.response.text,
                 ) from exc
 
-            json_result = cast(dict[str, Any], response.json())
+            try:
+                parsed = response.json()
+            except ValueError as exc:
+                # The response body is intentionally not attached: a parse
+                # failure must not echo raw bytes into the error (FR-14,
+                # AC-18, AC-19).
+                raise MpesaAPIError(
+                    "Malformed JSON response from M-Pesa API.",
+                    status_code=response.status_code,
+                    request_id=request_id,
+                    cause=exc,
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise MpesaAPIError(
+                    "Unexpected non-object JSON response from M-Pesa API.",
+                    status_code=response.status_code,
+                    request_id=request_id,
+                )
+            json_result = cast(dict[str, Any], parsed)
             if idempotency_key and idempotency_store is not None:
                 idempotency_store.set(idempotency_key, json_result, 86400_000)
             self._logger.debug(
@@ -907,7 +926,7 @@ class AsyncMpesa:
         request.Password = password
         request.Timestamp = timestamp
         result = await self._post("STK_PUSH", to_wire_dict(request))
-        return STKPushResponse(**result)
+        return parse_typed(STKPushResponse, result)
 
     async def stk_query(self, request: STKQueryRequest | dict[str, Any]) -> STKQueryResponse:
         if isinstance(request, dict):
@@ -921,7 +940,7 @@ class AsyncMpesa:
         request.Password = password
         request.Timestamp = timestamp
         result = await self._post("STK_QUERY", to_wire_dict(request))
-        return STKQueryResponse(**result)
+        return parse_typed(STKQueryResponse, result)
 
     async def c2b_register_url(
         self, request: C2BRegisterURLRequest | dict[str, Any]
@@ -929,13 +948,13 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = C2BRegisterURLRequest(**request)
         result = await self._post("C2B_REGISTER_URL", to_wire_dict(request))
-        return C2BResponse(**result)
+        return parse_typed(C2BResponse, result)
 
     async def c2b_simulate(self, request: C2BSimulateRequest | dict[str, Any]) -> C2BResponse:
         if isinstance(request, dict):
             request = C2BSimulateRequest(**request)
         result = await self._post("C2B_SIMULATE", to_wire_dict(request))
-        return C2BResponse(**result)
+        return parse_typed(C2BResponse, result)
 
     async def b2c(self, request: B2CRequest | dict[str, Any]) -> B2CResponse:
         if isinstance(request, dict):
@@ -949,7 +968,7 @@ class AsyncMpesa:
                 request.InitiatorName = self._config.initiator_name
         validate_b2c_request(request)
         result = await self._post("B2C", to_wire_dict(request))
-        return B2CResponse(**result)
+        return parse_typed(B2CResponse, result)
 
     async def reversal(self, request: ReversalRequest | dict[str, Any]) -> ReversalResponse:
         if isinstance(request, dict):
@@ -962,7 +981,7 @@ class AsyncMpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = await self._post("REVERSAL", to_wire_dict(request))
-        return ReversalResponse(**result)
+        return parse_typed(ReversalResponse, result)
 
     async def transaction_status(
         self, request: TransactionStatusRequest | dict[str, Any]
@@ -983,7 +1002,7 @@ class AsyncMpesa:
         result = await self._post(
             "TRANSACTION_STATUS", to_wire_dict(request)
         )
-        return TransactionStatusResponse(**result)
+        return parse_typed(TransactionStatusResponse, result)
 
     async def account_balance(
         self, request: AccountBalanceRequest | dict[str, Any]
@@ -998,13 +1017,13 @@ class AsyncMpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = await self._post("ACCOUNT_BALANCE", to_wire_dict(request))
-        return AccountBalanceResponse(**result)
+        return parse_typed(AccountBalanceResponse, result)
 
     async def dynamic_qr(self, request: DynamicQRRequest | dict[str, Any]) -> DynamicQRResponse:
         if isinstance(request, dict):
             request = DynamicQRRequest(**request)
         result = await self._post("DYNAMIC_QR", to_wire_dict(request))
-        return DynamicQRResponse(**result)
+        return parse_typed(DynamicQRResponse, result)
 
     async def business_buy_goods(
         self, request: BusinessBuyGoodsRequest | dict[str, Any]
@@ -1019,7 +1038,7 @@ class AsyncMpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = await self._post("B2B", to_wire_dict(request))
-        return BusinessGoodsResponse(**result)
+        return parse_typed(BusinessGoodsResponse, result)
 
     async def business_pay_bill(
         self, request: BusinessPayBillRequest | dict[str, Any]
@@ -1034,7 +1053,7 @@ class AsyncMpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = await self._post("B2B", to_wire_dict(request))
-        return BusinessGoodsResponse(**result)
+        return parse_typed(BusinessGoodsResponse, result)
 
     async def query_org_info(
         self, request: QueryOrgInfoRequest | dict[str, Any]
@@ -1042,13 +1061,13 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = QueryOrgInfoRequest(**request)
         result = await self._post("QUERY_ORG_INFO", to_wire_dict(request))
-        return QueryOrgInfoResponse(**result)
+        return parse_typed(QueryOrgInfoResponse, result)
 
     async def imsi_query(self, request: IMSIRequest | dict[str, Any]) -> IMSIResponse:
         if isinstance(request, dict):
             request = IMSIRequest(**request)
         result = await self._post("IMSI", to_wire_dict(request))
-        return IMSIResponse(**result)
+        return parse_typed(IMSIResponse, result)
 
     async def imsi_v2_query(
         self, request: IMSIV2Request | dict[str, Any]
@@ -1056,13 +1075,13 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = IMSIV2Request(**request)
         result = await self._post("IMSI_V2", to_wire_dict(request))
-        return IMSIV2Response(**result)
+        return parse_typed(IMSIV2Response, result)
 
     async def iot_manage(self, request: IoTSIMRequest | dict[str, Any]) -> IoTSIMResponse:
         if isinstance(request, dict):
             request = IoTSIMRequest(**request)
         result = await self._post("IOT_MANAGE", to_wire_dict(request))
-        return IoTSIMResponse(**result)
+        return parse_typed(IoTSIMResponse, result)
 
     async def b2pochi(self, request: B2PochiRequest | dict[str, Any]) -> B2PochiResponse:
         if isinstance(request, dict):
@@ -1075,7 +1094,7 @@ class AsyncMpesa:
             if not request.InitiatorName and self._config.initiator_name:
                 request.InitiatorName = self._config.initiator_name
         result = await self._post("B2POCHI", to_wire_dict(request))
-        return B2PochiResponse(**result)
+        return parse_typed(B2PochiResponse, result)
 
     async def lipa_na_bonga_calculate(
         self, request: LipaNaBongaCalculateRequest | dict[str, Any]
@@ -1083,7 +1102,7 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = LipaNaBongaCalculateRequest(**request)
         result = await self._post("LIPA_NA_BONGA_CALCULATE", to_wire_dict(request))
-        return LipaNaBongaCalculateResponse(**result)
+        return parse_typed(LipaNaBongaCalculateResponse, result)
 
     async def lipa_na_bonga_redeem(
         self, request: LipaNaBongaRedeemRequest | dict[str, Any]
@@ -1091,7 +1110,7 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = LipaNaBongaRedeemRequest(**request)
         result = await self._post("LIPA_NA_BONGA_REDEEM", to_wire_dict(request))
-        return LipaNaBongaRedeemResponse(**result)
+        return parse_typed(LipaNaBongaRedeemResponse, result)
 
     async def pull_transactions_register(
         self, request: PullTransactionsRegisterRequest | dict[str, Any]
@@ -1099,7 +1118,7 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = PullTransactionsRegisterRequest(**request)
         result = await self._post("PULL_TRANSACTIONS_REGISTER", to_wire_dict(request))
-        return PullTransactionsRegisterResponse(**result)
+        return parse_typed(PullTransactionsRegisterResponse, result)
 
     async def pull_transactions_query(
         self, request: PullTransactionsQueryRequest | dict[str, Any]
@@ -1107,30 +1126,30 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = PullTransactionsQueryRequest(**request)
         result = await self._post("PULL_TRANSACTIONS_QUERY", to_wire_dict(request))
-        return PullTransactionsQueryResponse(**result)
+        return parse_typed(PullTransactionsQueryResponse, result)
 
     async def swap(self, request: SwapRequest | dict[str, Any]) -> SwapResponse:
         if isinstance(request, dict):
             request = SwapRequest(**request)
         result = await self._post("SWAP", to_wire_dict(request))
-        return SwapResponse(**result)
+        return parse_typed(SwapResponse, result)
 
     async def bill_manager(self, request: dict[str, Any]) -> BillManagerResponse:
         headers = bill_manager_headers(self._config.bill_manager_app_key)
         result = await self._post("BILL_MANAGER", request, headers=headers)
-        return BillManagerResponse(**result)
+        return parse_typed(BillManagerResponse, result)
 
     async def b2b_express(self, request: B2BExpressRequest | dict[str, Any]) -> B2BExpressResponse:
         if isinstance(request, dict):
             request = B2BExpressRequest(**request)
         result = await self._post("B2B_EXPRESS", to_wire_dict(request))
-        return B2BExpressResponse(**result)
+        return parse_typed(B2BExpressResponse, result)
 
     async def ratiba(self, request: RatibaRequest | dict[str, Any]) -> RatibaResponse:
         if isinstance(request, dict):
             request = RatibaRequest(**request)
         result = await self._post("RATIBA", to_wire_dict(request))
-        return RatibaResponse(**result)
+        return parse_typed(RatibaResponse, result)
 
     async def tax_remittance(
         self, request: TaxRemittanceRequest | dict[str, Any]
@@ -1145,7 +1164,7 @@ class AsyncMpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = await self._post("TAX_REMITTANCE", to_wire_dict(request))
-        return TaxRemittanceResponse(**result)
+        return parse_typed(TaxRemittanceResponse, result)
 
     async def b2c_account_top_up(
         self, request: B2CAccountTopUpRequest | dict[str, Any]
@@ -1160,7 +1179,7 @@ class AsyncMpesa:
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
         result = await self._post("B2C_ACCOUNT_TOP_UP", to_wire_dict(request))
-        return B2CAccountTopUpResponse(**result)
+        return parse_typed(B2CAccountTopUpResponse, result)
 
     async def mobile_center_fetch_offers(
         self, request: MobileCenterFetchOffersRequest | dict[str, Any]
@@ -1168,7 +1187,7 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = MobileCenterFetchOffersRequest(**request)
         result = await self._get("MOBILE_CENTER_FETCH_OFFERS", {"msisdn": request.msisdn})
-        return MobileCenterFetchOffersResponse(**result)
+        return parse_typed(MobileCenterFetchOffersResponse, result)
 
     async def mobile_center_purchase(
         self, request: MobileCenterPurchaseRequest | dict[str, Any]
@@ -1176,7 +1195,7 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = MobileCenterPurchaseRequest(**request)
         result = await self._post("MOBILE_CENTER_PURCHASE", to_wire_dict(request))
-        return MobileCenterPurchaseResponse(**result)
+        return parse_typed(MobileCenterPurchaseResponse, result)
 
     async def mobile_center_status(
         self, request: MobileCenterStatusRequest | dict[str, Any]
@@ -1187,7 +1206,7 @@ class AsyncMpesa:
             "MOBILE_CENTER_STATUS",
             {"id": request.id, "serviceAccountId": request.serviceAccountId},
         )
-        return MobileCenterStatusResponse(**result)
+        return parse_typed(MobileCenterStatusResponse, result)
 
     async def age_on_network(
         self, request: AgeOnNetworkRequest | dict[str, Any]
@@ -1195,7 +1214,7 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = AgeOnNetworkRequest(**request)
         result = await self._post("AGE_ON_NETWORK", to_wire_dict(request))
-        return AgeOnNetworkResponse(**result)
+        return parse_typed(AgeOnNetworkResponse, result)
 
     async def mobile_number_validation(
         self, request: MobileNumberValidationRequest | dict[str, Any]
@@ -1203,7 +1222,7 @@ class AsyncMpesa:
         if isinstance(request, dict):
             request = MobileNumberValidationRequest(**request)
         result = await self._post("MOBILE_NUMBER_VALIDATION", to_wire_dict(request))
-        return MobileNumberValidationResponse(**result)
+        return parse_typed(MobileNumberValidationResponse, result)
 
     async def b2c_hakikisha(
         self, request: B2CHakikishaRequest | dict[str, Any]
@@ -1217,7 +1236,7 @@ class AsyncMpesa:
         _validate_phone(request.body.msisdn, "msisdn")
         _validate_shortcode(request.body.shortcode, "shortcode")
         result = await self._post("B2C_HAKIKISHA", to_wire_dict(request))
-        return B2CHakikishaResponse(**result)
+        return parse_typed(B2CHakikishaResponse, result)
 
     async def rotate_credentials(self, consumer_key: str, consumer_secret: str) -> None:
         self._config.consumer_key = consumer_key

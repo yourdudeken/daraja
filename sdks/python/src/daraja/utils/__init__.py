@@ -1,9 +1,10 @@
 # ruff: noqa: E402
 import base64
 import binascii
+import os
 import random
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from daraja.exceptions import ValidationError
@@ -74,6 +75,22 @@ def generate_security_credential(password: str, cert_path: str) -> str:
     with open(cert_path, "rb") as f:
         cert = x509.load_pem_x509_certificate(f.read())
 
+    # An expired certificate cannot protect a security credential: fail fast
+    # with an actionable message instead of emitting a silently unusable value
+    # (FR-23, AC-28, NFR-08). The bundled certificate's expiry is also enforced
+    # in CI/release by `scripts/check_certificates.py`.
+    expiry = getattr(cert, "not_valid_after_utc", None)
+    if expiry is None:  # cryptography < 42
+        expiry = cert.not_valid_after.replace(tzinfo=UTC)
+    if expiry <= datetime.now(UTC):
+        name = os.path.basename(cert_path)
+        raise ValidationError(
+            f"M-Pesa certificate '{name}' expired on {expiry:%Y-%m-%d} and cannot generate "
+            "a SecurityCredential. Replace the vendored certificate with the current official "
+            "Daraja certificate (see docs/security/certificate-provenance.md) before "
+            "configuring initiatorPassword/initiator_password."
+        )
+
     pub_key = cert.public_key()
     if not isinstance(pub_key, rsa.RSAPublicKey):
         raise ValueError("Security credential requires an RSA certificate")
@@ -87,22 +104,12 @@ def generate_security_credential(password: str, cert_path: str) -> str:
 
 
 def mask_sensitive_data(data: dict[str, Any]) -> dict[str, Any]:
-    sensitive_keys = {
-        "consumerKey",
-        "consumerSecret",
-        "Password",
-        "SecurityCredential",
-        "passkey",
-        "securityCredential",
-        "initiatorPassword",
-        "InitiatorPassword",
-    }
-    masked = dict(data)
-    for key in sensitive_keys:
-        if key in masked:
-            val = str(masked[key])
-            masked[key] = f"{val[:4]}****" if len(val) > 4 else "****"
-    return masked
+    """Apply the shared redaction policy (secret subtrees fully removed)."""
+    # Imported lazily to avoid a package-init cycle: redaction is a leaf module.
+    from daraja.utils.redaction import redact
+
+    redacted = redact(data)
+    return redacted if isinstance(redacted, dict) else {}
 
 
 def is_phone_number_valid(phone: int | str) -> bool:
@@ -144,7 +151,7 @@ from daraja.utils.idempotency import (
     generate_idempotency_key,
 )
 from daraja.utils.metrics import MetricsCollector, NoopMetricsCollector, PrometheusMetricsCollector
-from daraja.utils.redaction import redact, scrub_secrets
+from daraja.utils.redaction import redact, scrub_output, scrub_secrets
 from daraja.utils.structured_logger import StructuredLogger
 from daraja.utils.token_cache import (
     InMemorySharedTokenCache,
@@ -174,6 +181,7 @@ __all__ = [
     "validate_amount",
     "calculate_backoff",
     "redact",
+    "scrub_output",
     "scrub_secrets",
     "execute_batch",
     "execute_batch_async",
