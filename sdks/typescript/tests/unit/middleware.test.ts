@@ -16,6 +16,7 @@ const POLICY = {
 
 interface FakeResponse {
   statusCode: number;
+  body?: unknown;
   status: (code: number) => FakeResponse;
   json: (body: unknown) => void;
 }
@@ -23,12 +24,13 @@ interface FakeResponse {
 function captureResponse(): FakeResponse {
   const res = {
     statusCode: 0,
+    body: undefined as unknown,
     status(code: number) {
       res.statusCode = code;
       return res;
     },
-    json() {
-      /* noop */
+    json(body: unknown) {
+      res.body = body;
     },
   };
   return res;
@@ -398,5 +400,94 @@ describe("webhook authenticity fail-closed middleware", () => {
       ),
     ).toBe(200);
     expect(fastifyDispatch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("canonical health across Express and Fastify", () => {
+  type HealthResult = { status: number; body: Record<string, any> };
+
+  async function runExpressHealth(tokenOk: boolean): Promise<HealthResult> {
+    const client = {
+      getAccessToken: tokenOk
+        ? vi.fn().mockResolvedValue("token")
+        : vi.fn().mockRejectedValue(new Error("no token")),
+      getConfig: () => ({ environment: "sandbox" }),
+    };
+    const mw = createExpressMiddleware({
+      webhookManager: new WebhookManager(),
+      mpesaClient: client as never,
+    });
+    const res = captureResponse();
+    await mw({ method: "GET", path: "/mpesa/health", headers: {} }, res, () => {});
+    return { status: res.statusCode, body: res.body as Record<string, any> };
+  }
+
+  async function runFastifyHealth(tokenOk: boolean): Promise<HealthResult> {
+    const client = {
+      getAccessToken: tokenOk
+        ? vi.fn().mockResolvedValue("token")
+        : vi.fn().mockRejectedValue(new Error("no token")),
+      getConfig: () => ({ environment: "sandbox" }),
+    };
+    const plugin = createFastifyPlugin({
+      webhookManager: new WebhookManager(),
+      mpesaClient: client as never,
+    });
+    let healthHandler: ((req: unknown, reply: unknown) => Promise<unknown>) | undefined;
+    await plugin({
+      post: () => {},
+      get: (_path: string, handler: typeof healthHandler) => {
+        healthHandler = handler;
+      },
+    });
+    const reply = {
+      code: 0,
+      body: undefined as unknown,
+      status(code: number) {
+        reply.code = code;
+        return reply;
+      },
+      send(body: unknown) {
+        reply.body = body;
+        return reply;
+      },
+    };
+    await healthHandler!({}, reply);
+    return { status: reply.code, body: reply.body as Record<string, any> };
+  }
+
+  const assertCanonical = (result: HealthResult, status: "healthy" | "degraded") => {
+    expect(result.body.status).toBe(status);
+    expect(result.body.tokenOk).toBe(status === "healthy");
+    expect(result.body.environment).toBe("sandbox");
+    expect(result.body.runtime).toEqual({ name: "node", version: expect.any(String) });
+    expect(typeof result.body.checkedAt).toBe("string");
+    expect(Object.keys(result.body).sort()).toEqual([
+      "checkedAt",
+      "environment",
+      "runtime",
+      "status",
+      "tokenOk",
+    ]);
+  };
+
+  it("returns healthy 200 on both surfaces", async () => {
+    const express = await runExpressHealth(true);
+    expect(express.status).toBe(200);
+    assertCanonical(express, "healthy");
+
+    const fastify = await runFastifyHealth(true);
+    expect(fastify.status).toBe(200);
+    assertCanonical(fastify, "healthy");
+  });
+
+  it("returns degraded 503 with the same rule on both surfaces", async () => {
+    const express = await runExpressHealth(false);
+    expect(express.status).toBe(503);
+    assertCanonical(express, "degraded");
+
+    const fastify = await runFastifyHealth(false);
+    expect(fastify.status).toBe(503);
+    assertCanonical(fastify, "degraded");
   });
 });

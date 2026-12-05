@@ -502,6 +502,8 @@ class TestDjangoMiddleware:
         self._configure_django()
 
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self):
                 return True
 
@@ -512,12 +514,20 @@ class TestDjangoMiddleware:
 
         resp = view(FakeRequest())
         assert resp.status_code == 200
-        assert json.loads(resp.content)["status"] == "healthy"
+        body = json.loads(resp.content)
+        assert body["status"] == "healthy"
+        assert body["tokenOk"] is True
+        assert body["environment"] == "sandbox"
+        assert body["runtime"]["name"] == "python"
+        assert "checkedAt" in body
+        assert set(body) == {"status", "tokenOk", "environment", "runtime", "checkedAt"}
 
     def test_health_view_degraded(self):
         self._configure_django()
 
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self):
                 return False
 
@@ -608,6 +618,8 @@ class TestFlaskMiddleware:
         from flask import Flask
 
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self):
                 return True
 
@@ -620,12 +632,20 @@ class TestFlaskMiddleware:
         with app.test_client() as client:
             resp = client.get("/mpesa/health")
         assert resp.status_code == 200
-        assert resp.get_json()["status"] == "healthy"
+        body = resp.get_json()
+        assert body["status"] == "healthy"
+        assert body["tokenOk"] is True
+        assert body["environment"] == "sandbox"
+        assert body["runtime"]["name"] == "python"
+        assert "checkedAt" in body
+        assert set(body) == {"status", "tokenOk", "environment", "runtime", "checkedAt"}
 
     def test_health_route_degraded(self):
         from flask import Flask
 
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self):
                 return False
 

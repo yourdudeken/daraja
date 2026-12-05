@@ -39,6 +39,14 @@ if (isDirectExecution || process.env.DARAJA_MCP_MODE) {
       allowedOrigins: mcpConfig.allowedOrigins,
       allowedHosts: mcpConfig.allowedHosts,
       environment,
+      tokenProbe: async () => {
+        try {
+          await client.client.getAccessToken();
+          return true;
+        } catch {
+          return false;
+        }
+      },
     });
   } else {
     console.error("Daraja MCP server running over stdio");

@@ -7,6 +7,7 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { scrubSecrets } from "./audit.js";
 import { requestContext, runWithRequestContext } from "./request-context.js";
+import { VERSION } from "./version.js";
 
 /** API version prefix — all MCP endpoints live under /api/v{version} */
 const API_VERSION = "v1";
@@ -35,6 +36,9 @@ export interface TransportOptions {
   allowedHosts?: string[];
   /** M-Pesa environment recorded in structured diagnostics. */
   environment?: string;
+  /** Optional asynchronous token probe backing the canonical `tokenOk` field.
+   *  When absent the endpoint reports a healthy liveness status. */
+  tokenProbe?: () => Promise<boolean>;
 }
 
 /** A live Streamable HTTP session, bound to the credential that created it. */
@@ -382,8 +386,25 @@ export function createHttpTransport(
     }
   });
 
-  app.get(`${API_PREFIX}/health`, (_req, res) => {
-    res.json({ status: "ok", activeSessions: sessions.size });
+  app.get(`${API_PREFIX}/health`, async (_req, res) => {
+    // Canonical health schema (specs/05-data-model.md 5.9): every surface
+    // reports the same camelCase fields. When no probe is wired the endpoint
+    // is a liveness check and reports healthy.
+    let tokenOk = true;
+    if (options.tokenProbe) {
+      try {
+        tokenOk = await options.tokenProbe();
+      } catch {
+        tokenOk = false;
+      }
+    }
+    res.status(tokenOk ? 200 : 503).json({
+      status: tokenOk ? "healthy" : "degraded",
+      tokenOk,
+      environment: options.environment ?? "sandbox",
+      runtime: { name: "mcp", version: VERSION },
+      checkedAt: new Date().toISOString(),
+    });
   });
 
   // --- idle session sweep ----------------------------------------------

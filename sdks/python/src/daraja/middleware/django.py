@@ -1,6 +1,5 @@
 from typing import TYPE_CHECKING, Any
 
-from daraja import __version__
 from daraja.exceptions import ValidationError, WebhookVerificationError
 from daraja.models import classify_c2b_payload
 from daraja.webhooks import WebhookManager, WebhookVerificationContext
@@ -97,28 +96,19 @@ def create_django_health_view(mpesa_client: "Mpesa") -> Any:
     except ImportError:
         raise ImportError("django is required. Install with: pip install daraja-sdk-py[django]")
 
-    import sys
-    import time
-
-    start = time.time()
-
     def health(request: Any) -> Any:
         import inspect
+
         probe = mpesa_client.check_token()
         if inspect.isawaitable(probe):
             # An AsyncMpesa cannot be probed from a sync Django view.
             probe.close()
-            token_ok = False
+            token_valid = False
         else:
-            token_ok = bool(probe)
-        status = "healthy" if token_ok else "degraded"
-        return JsonResponse({
-            "status": status,
-            "version": __version__,
-            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "tokenOk": token_ok,
-            "uptime": f"{int(time.time() - start)}s",
-            "python_version": sys.version,
-        }, status=200 if token_ok else 503)
+            token_valid = bool(probe)
+        from daraja.health import build_health_payload
+
+        payload = build_health_payload(token_valid, mpesa_client.environment)
+        return JsonResponse(payload, status=200 if token_valid else 503)
 
     return health

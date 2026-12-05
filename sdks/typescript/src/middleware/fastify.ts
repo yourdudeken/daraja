@@ -5,8 +5,8 @@ import type {
 } from "../webhooks/index.js";
 import { ValidationError, WebhookVerificationError } from "../errors/index.js";
 import { classifyC2BCallback } from "../utils/index.js";
+import { createHealthCheck } from "../utils/health.js";
 import type { MpesaApiClient } from "../client/client.js";
-import { VERSION } from "../environment.js";
 
 export interface FastifyMpesaWebhookOptions {
   webhookManager: WebhookManager;
@@ -45,23 +45,8 @@ export function createFastifyPlugin(
 
     if (options.mpesaClient) {
       fastify.get(healthPath, async (_request: any, reply: any) => {
-        let tokenOk = false;
-        try {
-          await options.mpesaClient!.getAccessToken();
-          tokenOk = true;
-        } catch {
-          tokenOk = false;
-        }
-        const status = tokenOk ? "healthy" : "degraded";
-        const statusCode = tokenOk ? 200 : 503;
-        return reply.status(statusCode).send({
-          status,
-          version: VERSION,
-          timestamp: new Date().toISOString(),
-          uptime: `${Math.floor(process.uptime())}s`,
-          nodeVersion: process.version,
-          tokenOk,
-        });
+        const health = await createHealthCheck(options.mpesaClient!);
+        return reply.status(health.tokenOk ? 200 : 503).send(health);
       });
     }
 

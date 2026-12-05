@@ -57,15 +57,65 @@ describe("createHttpTransport", () => {
     expect(typeof app).toBe("function");
   });
 
-  it("serves /api/v1/health publicly with zero active sessions", async () => {
+  it("serves /api/v1/health publicly with the canonical schema", async () => {
     const app = createHttpTransport(mockServerFactory, { port: 0, host: "127.0.0.1", ...AUTH_OPTIONS });
     const { server, port } = await listen(app);
     try {
       const res = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ status: "ok", activeSessions: 0 });
+      const body = await res.json();
+      expect(body).toMatchObject({
+        status: "healthy",
+        tokenOk: true,
+        environment: "sandbox",
+        runtime: { name: "mcp", version: expect.any(String) },
+      });
+      expect(typeof body.checkedAt).toBe("string");
+      expect(Object.keys(body).sort()).toEqual([
+        "checkedAt",
+        "environment",
+        "runtime",
+        "status",
+        "tokenOk",
+      ]);
     } finally {
       server.close();
+    }
+  });
+
+  it("reports degraded 503 when the token probe fails and healthy 200 when it succeeds", async () => {
+    const degraded = createHttpTransport(mockServerFactory, {
+      port: 0,
+      host: "127.0.0.1",
+      environment: "production",
+      tokenProbe: async () => false,
+    });
+    const first = await listen(degraded);
+    try {
+      const res = await fetch(`http://127.0.0.1:${first.port}/api/v1/health`);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({
+        status: "degraded",
+        tokenOk: false,
+        environment: "production",
+        runtime: { name: "mcp" },
+      });
+    } finally {
+      first.server.close();
+    }
+
+    const healthy = createHttpTransport(mockServerFactory, {
+      port: 0,
+      host: "127.0.0.1",
+      environment: "sandbox",
+      tokenProbe: async () => true,
+    });
+    const second = await listen(healthy);
+    try {
+      const res = await fetch(`http://127.0.0.1:${second.port}/api/v1/health`);
+      expect(res.status).toBe(200);
+    } finally {
+      second.server.close();
     }
   });
 
@@ -313,7 +363,7 @@ describe("createHttpTransport", () => {
       expect(results.filter((r) => r.res.status === 503)).toHaveLength(2);
 
       const health = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
-      expect((await health.json()).activeSessions).toBe(2);
+      expect(health.status).toBe(200);
     } finally {
       server.close();
     }
@@ -421,7 +471,9 @@ describe("createHttpTransport", () => {
       expect(tools.tools.length).toBeGreaterThan(0);
       expect(tools.tools.map((t) => t.name)).toContain("stk_push");
       const health = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
-      expect((await health.json()).activeSessions).toBe(1);
+      const healthBody = await health.json();
+      expect(health.status).toBe(200);
+      expect(healthBody.runtime.name).toBe("mcp");
     } finally {
       await client.close().catch(() => {});
       server.close();

@@ -202,7 +202,10 @@ class TestFastAPIRouter:
             body = resp.json()
             assert body["status"] == "healthy"
             assert body["tokenOk"] is True
-            assert "version" in body
+            assert body["environment"] == "sandbox"
+            assert body["runtime"]["name"] == "python"
+            assert "checkedAt" in body
+            assert "version" not in body
         finally:
             client.close()
 

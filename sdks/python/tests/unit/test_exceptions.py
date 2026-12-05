@@ -142,7 +142,8 @@ class TestIsMpesaError:
         assert is_mpesa_error(second) is False
 
 class TestToDictRedaction:
-    """FR-18/AC-23: serialized errors apply the shared redaction policy."""
+    """FR-18/AC-23/AC-49: serialized errors apply the shared redaction policy
+    and emit the canonical camelCase diagnostic shape."""
 
     def test_raw_response_secrets_and_pii_are_redacted(self):
         err = APIConnectionError(
@@ -157,12 +158,68 @@ class TestToDictRedaction:
         )
         data = err.to_dict()
         assert "topsecret" not in str(data)
-        assert data["raw_response"]["consumerSecret"] == "[REDACTED]"
-        assert data["raw_response"]["securityCredential"] == "[REDACTED]"
-        assert data["raw_response"]["phoneNumber"] == "2547******78"
-        assert data["raw_response"]["idNumber"] == "[REDACTED]"
-        assert data["raw_response"]["amount"] == 100
+        assert data["rawResponse"]["consumerSecret"] == "[REDACTED]"
+        assert data["rawResponse"]["securityCredential"] == "[REDACTED]"
+        assert data["rawResponse"]["phoneNumber"] == "2547******78"
+        assert data["rawResponse"]["idNumber"] == "[REDACTED]"
+        assert data["rawResponse"]["amount"] == 100
         assert "abc123" not in data["message"]
 
     def test_none_raw_response_stays_none(self):
-        assert MpesaError("boom").to_dict()["raw_response"] is None
+        assert MpesaError("boom").to_dict()["rawResponse"] is None
+
+    def test_canonical_diagnostic_shape(self):
+        """AC-49: one allowlisted camelCase shape with typed cause and real duration."""
+        inner = AuthenticationError("token=secret rejected")
+        err = MpesaAPIError(
+            "provider failed",
+            status_code=400,
+            error_code="400.002.02",
+            request_id="req-1",
+            operation="stk_push",
+            environment="sandbox",
+            duration_ms=12.5,
+            cause=inner,
+        )
+        data = err.to_dict()
+        assert set(data) == {
+            "name",
+            "category",
+            "message",
+            "statusCode",
+            "errorCode",
+            "requestId",
+            "retryAfter",
+            "operation",
+            "environment",
+            "durationMs",
+            "cause",
+            "rawResponse",
+        }
+        assert data["name"] == "MpesaAPIError"
+        assert data["category"] == "provider"
+        assert data["errorCode"] == "400.002.02"
+        assert data["operation"] == "stk_push"
+        assert data["environment"] == "sandbox"
+        assert data["durationMs"] == 12.5
+        assert data["cause"]["name"] == "AuthenticationError"
+        assert data["cause"]["category"] == "authentication"
+        assert "secret" not in str(data["cause"])
+        assert "token=" not in str(data)
+
+    def test_rate_limit_retry_after_is_present(self):
+        data = RateLimitError("slow down", retry_after=30).to_dict()
+        assert data["category"] == "rate-limit"
+        assert data["retryAfter"] == 30
+
+    def test_error_category_unwraps_nested_cause(self):
+        from daraja.exceptions import error_category
+
+        inner = ValidationError("bad request")
+        middle = RuntimeError("wrapped")
+        middle.__cause__ = inner
+        outer = RuntimeError("outer")
+        outer.__cause__ = middle
+        assert error_category(outer) == "validation"
+        assert error_category(inner) == "validation"
+        assert error_category(RuntimeError("plain")) is None

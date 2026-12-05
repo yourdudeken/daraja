@@ -454,24 +454,35 @@ describe("EncryptedTokenStore", () => {
 });
 
 describe("createHealthCheck", () => {
-  it("returns healthy when token acquisition succeeds", async () => {
+  it("returns canonical healthy payload when token acquisition succeeds", async () => {
     const client = {
       getAccessToken: vi.fn().mockResolvedValue("token"),
+      getConfig: () => ({ environment: "sandbox" }),
     } as unknown as MpesaApiClient;
     const result = await createHealthCheck(client);
     expect(result.status).toBe("healthy");
     expect(result.tokenOk).toBe(true);
-    expect(result.version).toBeDefined();
-    expect(result.timestamp).toBeDefined();
+    expect(result.environment).toBe("sandbox");
+    expect(result.runtime).toEqual({ name: "node", version: expect.any(String) });
+    expect(typeof result.checkedAt).toBe("string");
+    expect(Object.keys(result).sort()).toEqual([
+      "checkedAt",
+      "environment",
+      "runtime",
+      "status",
+      "tokenOk",
+    ]);
   });
 
   it("returns degraded when token acquisition fails", async () => {
     const client = {
       getAccessToken: vi.fn().mockRejectedValue(new Error("auth failed")),
+      getConfig: () => ({ environment: "production" }),
     } as unknown as MpesaApiClient;
     const result = await createHealthCheck(client);
     expect(result.status).toBe("degraded");
     expect(result.tokenOk).toBe(false);
+    expect(result.environment).toBe("production");
   });
 });
 

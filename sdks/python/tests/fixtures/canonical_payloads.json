@@ -688,11 +688,6 @@
         "checkedAt",
         "error"
       ],
-      "legacyKeysRejected": [
-        "token_ok",
-        "python_version",
-        "nodeVersion"
-      ],
       "notes": [
         "Only the key set is contractual under AC-48; the values above are synthetic placeholders, not official provider values.",
         "error is optional and must be redacted when present."

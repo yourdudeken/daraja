@@ -540,7 +540,10 @@ class AsyncMpesa:
         while not self._rate_limiter.try_acquire(url):
             await asyncio.sleep(0.01)
 
+        attempt_duration_ms = 0.0
+
         async def attempt_once() -> dict[str, Any]:
+            nonlocal attempt_duration_ms
             token = await self._token_manager.get_token()
             headers = {
                 "Authorization": f"Bearer {token}",
@@ -552,12 +555,18 @@ class AsyncMpesa:
                 headers.update(extra_headers)
             # `idempotency_key` is only a local de-duplication key. No header is
             # emitted: the provider contract has no such header.
-            response = await self._client.request(
-                method=method,
-                url=url,
-                json=json_data,
-                headers=headers,
-            )
+            request_started = time.perf_counter()
+            try:
+                response = await self._client.request(
+                    method=method,
+                    url=url,
+                    json=json_data,
+                    headers=headers,
+                )
+            finally:
+                # Real measured elapsed time for the diagnostic shape
+                # (spec 5.6): a failed attempt still reports its true duration.
+                attempt_duration_ms = (time.perf_counter() - request_started) * 1000.0
 
             if response.status_code == 401:
                 await self._token_manager.invalidate()
@@ -566,6 +575,9 @@ class AsyncMpesa:
                     status_code=401,
                     request_id=request_id,
                     raw_response=response.text,
+                    operation=operation_name,
+                    environment=self._config.environment,
+                    duration_ms=attempt_duration_ms,
                 )
 
             if response.status_code == 429:
@@ -591,6 +603,9 @@ class AsyncMpesa:
                     status_code=exc.response.status_code,
                     request_id=request_id,
                     raw_response=exc.response.text,
+                    operation=operation_name,
+                    environment=self._config.environment,
+                    duration_ms=attempt_duration_ms,
                 ) from exc
 
             try:
@@ -604,12 +619,18 @@ class AsyncMpesa:
                     status_code=response.status_code,
                     request_id=request_id,
                     cause=exc,
+                    operation=operation_name,
+                    environment=self._config.environment,
+                    duration_ms=attempt_duration_ms,
                 ) from exc
             if not isinstance(parsed, dict):
                 raise MpesaAPIError(
                     "Unexpected non-object JSON response from M-Pesa API.",
                     status_code=response.status_code,
                     request_id=request_id,
+                    operation=operation_name,
+                    environment=self._config.environment,
+                    duration_ms=attempt_duration_ms,
                 )
             json_result = cast(dict[str, Any], parsed)
             if idempotency_key and idempotency_store is not None:
@@ -665,6 +686,9 @@ class AsyncMpesa:
                                 ),
                                 request_id=request_id,
                                 raw_response=exc.response.text,
+                                operation=operation_name,
+                                environment=self._config.environment,
+                                duration_ms=attempt_duration_ms,
                             ) from exc
                         self._logger.error(
                             "API error response",
@@ -679,6 +703,9 @@ class AsyncMpesa:
                             status_code=exc.status_code,
                             request_id=request_id,
                             raw_response=exc.response.text,
+                            operation=operation_name,
+                            environment=self._config.environment,
+                            duration_ms=attempt_duration_ms,
                         ) from exc
 
                     if exc.retry_after is None:
@@ -706,11 +733,21 @@ class AsyncMpesa:
                     continue
                 except httpx.TimeoutException as exc:
                     typed_error: Exception = TimeoutError(
-                        "Request timed out.", cause=exc, request_id=request_id
+                        "Request timed out.",
+                        cause=exc,
+                        request_id=request_id,
+                        operation=operation_name,
+                        environment=self._config.environment,
+                        duration_ms=attempt_duration_ms,
                     )
                 except httpx.ConnectError as exc:
                     typed_error = APIConnectionError(
-                        "Connection failed.", cause=exc, request_id=request_id
+                        "Connection failed.",
+                        cause=exc,
+                        request_id=request_id,
+                        operation=operation_name,
+                        environment=self._config.environment,
+                        duration_ms=attempt_duration_ms,
                     )
                 else:
                     if isinstance(result, dict):
@@ -736,7 +773,13 @@ class AsyncMpesa:
                 )
                 await asyncio.sleep(delay)
 
-            raise MpesaAPIError("Request failed after retries.", request_id=request_id)
+            raise MpesaAPIError(
+                "Request failed after retries.",
+                request_id=request_id,
+                operation=operation_name,
+                environment=self._config.environment,
+                duration_ms=attempt_duration_ms,
+            )
 
     async def _post(
         self,
@@ -1243,6 +1286,11 @@ class AsyncMpesa:
         self._config.consumer_secret = consumer_secret
         await self._token_manager.invalidate()
         self._logger.info("Credentials rotated")
+
+    @property
+    def environment(self) -> str:
+        """Configured M-Pesa environment (``sandbox`` or ``production``)."""
+        return self._config.environment
 
     async def get_access_token(self) -> str:
         """Fetch (and cache) an OAuth access token from the API."""

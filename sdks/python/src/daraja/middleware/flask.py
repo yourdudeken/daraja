@@ -1,6 +1,5 @@
 from typing import TYPE_CHECKING, Any
 
-from daraja import __version__
 from daraja.exceptions import ValidationError, WebhookVerificationError
 from daraja.models import classify_c2b_payload
 from daraja.webhooks import WebhookManager, WebhookVerificationContext
@@ -32,22 +31,18 @@ def create_flask_blueprint(
         @bp.route("/health", methods=["GET"])
         def health() -> Any:
             import inspect
-            import time
+
             probe = mpesa_client.check_token()
             if inspect.isawaitable(probe):
                 # An AsyncMpesa cannot be probed from a sync Flask view.
                 probe.close()
-                token_ok = False
+                token_valid = False
             else:
-                token_ok = bool(probe)
-            status = "healthy" if token_ok else "degraded"
-            resp = {
-                "status": status,
-                "version": __version__,
-                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "tokenOk": token_ok,
-            }
-            return jsonify(resp), 200 if token_ok else 503
+                token_valid = bool(probe)
+            from daraja.health import build_health_payload
+
+            payload = build_health_payload(token_valid, mpesa_client.environment)
+            return jsonify(payload), 200 if token_valid else 503
 
     @bp.route("/webhook", methods=["POST"])
     def handle_webhook() -> Any:

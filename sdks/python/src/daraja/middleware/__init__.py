@@ -34,8 +34,6 @@ def create_fastapi_router(
     except ImportError:
         raise ImportError("fastapi is required. Install with: pip install daraja-sdk-py[fastapi]")
 
-    from daraja import __version__
-
     # Verification is an internal SDK policy and remains enabled by default.
     # An explicit opt-out is the only way to bypass this boundary.
     verify = True if verify_signature is None else verify_signature
@@ -46,20 +44,16 @@ def create_fastapi_router(
         @router.get("/mpesa/health")
         async def health() -> Any:
             import inspect
-            import time
+
             # Await the token probe when the client is async (AsyncMpesa);
             # a sync Mpesa returns a bool directly.
             probe = mpesa_client.check_token()
-            token_ok = bool(await probe) if inspect.isawaitable(probe) else bool(probe)
-            status = "healthy" if token_ok else "degraded"
+            token_valid = bool(await probe) if inspect.isawaitable(probe) else bool(probe)
+            from daraja.health import build_health_payload
+
             return JSONResponse(
-                content={
-                    "status": status,
-                    "version": __version__,
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "tokenOk": token_ok,
-                },
-                status_code=200 if token_ok else 503,
+                content=build_health_payload(token_valid, mpesa_client.environment),
+                status_code=200 if token_valid else 503,
             )
 
     @router.post("/mpesa/webhook")

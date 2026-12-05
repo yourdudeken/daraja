@@ -5,8 +5,8 @@ import type {
 } from "../webhooks/index.js";
 import { ValidationError, WebhookVerificationError } from "../errors/index.js";
 import { classifyC2BCallback } from "../utils/index.js";
+import { createHealthCheck } from "../utils/health.js";
 import type { MpesaApiClient } from "../client/client.js";
-import { VERSION } from "../environment.js";
 
 export interface MpesaWebhookOptions {
   webhookManager: WebhookManager;
@@ -43,23 +43,8 @@ export function createExpressMiddleware(
 
   return async (req: any, res: any, next: any): Promise<void> => {
     if (options.mpesaClient && req.method === "GET" && req.path === healthPath) {
-      let tokenOk = false;
-      try {
-        await options.mpesaClient.getAccessToken();
-        tokenOk = true;
-      } catch {
-        tokenOk = false;
-      }
-      const status = tokenOk ? "healthy" : "degraded";
-      const statusCode = tokenOk ? 200 : 503;
-      res.status(statusCode).json({
-        status,
-        version: VERSION,
-        timestamp: new Date().toISOString(),
-        uptime: `${Math.floor(process.uptime())}s`,
-        nodeVersion: process.version,
-        tokenOk,
-      });
+      const health = await createHealthCheck(options.mpesaClient);
+      res.status(health.tokenOk ? 200 : 503).json(health);
       return;
     }
 

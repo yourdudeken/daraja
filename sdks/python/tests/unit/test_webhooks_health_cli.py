@@ -225,27 +225,34 @@ class TestPersistentWebhookRetryQueue:
 
 
 class TestHealthEndpoint:
-    def test_healthy_when_token_ok(self):
+    def test_healthy_when_token_valid(self):
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self) -> bool:
                 return True
 
         health = create_health_endpoint(FakeClient())  # type: ignore[arg-type]
         result = health()
         assert result["status"] == "healthy"
-        assert result["token_ok"] is True
-        assert "version" in result
-        assert "uptime" in result
+        assert result["tokenOk"] is True
+        assert result["environment"] == "sandbox"
+        assert result["runtime"]["name"] == "python"
+        assert "checkedAt" in result
+        assert set(result) == {"status", "tokenOk", "environment", "runtime", "checkedAt"}
 
     def test_degraded_when_token_fails(self):
         class FakeClient:
+            environment = "production"
+
             def check_token(self) -> bool:
                 return False
 
         health = create_health_endpoint(FakeClient())  # type: ignore[arg-type]
         result = health()
         assert result["status"] == "degraded"
-        assert result["token_ok"] is False
+        assert result["tokenOk"] is False
+        assert result["environment"] == "production"
 
 
 class TestCli:

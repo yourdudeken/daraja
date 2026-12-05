@@ -1,5 +1,6 @@
 import http from "node:http";
 import https from "node:https";
+import { performance } from "node:perf_hooks";
 import axios, {
   type AxiosInstance,
   type AxiosRequestConfig,
@@ -16,7 +17,7 @@ import {
   mapAxiosError,
   retryDelayMs,
 } from "../interceptors/retry.js";
-import { AuthenticationError, ValidationError } from "../errors/index.js";
+import { AuthenticationError, ValidationError, annotateError } from "../errors/index.js";
 import { CircuitBreaker } from "../utils/circuit-breaker.js";
 import { TokenBucketRateLimiter, NoopRateLimiter, EndpointRateLimiterRouter } from "../utils/rate-limiter.js";
 import { IdempotencyStore, InMemoryIdempotencyStore, generateIdempotencyKey } from "../utils/idempotency.js";
@@ -356,6 +357,9 @@ export class MpesaApiClient {
     this.client.interceptors.request.use((req) => {
       const requestId = generateRequestId();
       req.headers["X-Request-ID"] = requestId;
+      // Stamp the start so the response hook reports real elapsed time
+      // (spec 5.7, AC-44). A hardcoded zero duration is forbidden.
+      (req as AxiosRequestConfig & { _startedAt?: number })._startedAt = performance.now();
       this.logger.debug("Outgoing request", {
         method: req.method?.toUpperCase(),
         url: req.url,
@@ -375,6 +379,8 @@ export class MpesaApiClient {
     this.client.interceptors.response.use(
       (res) => {
         const requestId = (res.config.headers?.["X-Request-ID"] as string) ?? "";
+        const startedAt = (res.config as AxiosRequestConfig & { _startedAt?: number })._startedAt;
+        const durationMs = Math.max(0, performance.now() - (startedAt ?? performance.now()));
         this.logger.debug("Response received", {
           status: res.status,
           url: res.config.url,
@@ -383,7 +389,7 @@ export class MpesaApiClient {
         this.logging?.onResponse?.({
           status: res.status,
           body: res.data ? (typeof res.data === "object" ? maskSensitiveData(res.data as Record<string, unknown>) : res.data) : res.data,
-          durationMs: 0,
+          durationMs,
           timestamp: new Date(),
           requestId,
         });
@@ -586,6 +592,7 @@ export class MpesaApiClient {
     }
 
     let authRetried = false;
+    const startedAt = performance.now();
 
     const request = withSpan(this.tracer, spanName, async () => {
       // The store is read inside the in-flight window: the promise below is
@@ -723,7 +730,18 @@ export class MpesaApiClient {
       request.then(release, release);
     }
 
-    return request;
+    try {
+      return await request;
+    } catch (error) {
+      // Real measured diagnostics for the canonical error shape (spec 5.6,
+      // AC-49). Never overwrites a value a more specific layer already set.
+      annotateError(error, {
+        operation: operationName,
+        environment: this.config.environment,
+        durationMs: performance.now() - startedAt,
+      });
+      throw error;
+    }
   }
 
   async post<T>(

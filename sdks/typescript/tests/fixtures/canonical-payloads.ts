@@ -211,7 +211,6 @@ interface HealthFixture extends SourcedFixture {
   readonly healthy: HealthPayload;
   readonly degraded: HealthPayload;
   readonly canonicalKeys: readonly string[];
-  readonly legacyKeysRejected: readonly string[];
   readonly notes: readonly string[];
 }
 
@@ -714,7 +713,6 @@ export const healthSchemaRepositoryDerived: HealthFixture = {
     error: "SYNTHETIC_REDACTED_ERROR",
   },
   canonicalKeys: ["status", "tokenOk", "environment", "runtime.name", "runtime.version", "checkedAt", "error"],
-  legacyKeysRejected: ["token_ok", "python_version", "nodeVersion"],
   notes: [
     "Only the key set is contractual under AC-48; values above are synthetic placeholders, not official provider values.",
     "error is optional and must be redacted when present.",
