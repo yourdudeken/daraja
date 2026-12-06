@@ -83,7 +83,6 @@
     "clean": "rm -rf dist",
     "dev": "tsup --watch",
     "format": "prettier --write \"src/**/*.ts\"",
-    "generate": "openapi-typescript ../openapi/mpesa.yaml -o src/generated/openapi.ts",
     "lint": "tsc --noEmit && eslint src/",
     "prepublishOnly": "npm run build",
     "test": "vitest run",

@@ -204,9 +204,32 @@ if (isMpesaError(err)) {
 
 ## Serialization
 
-**Python:** `MpesaError` provides a `to_dict()` method that returns a `dict[str, Any]` with `name`, `message`, `status_code`, `request_id`, and `raw_response`.
+Both SDKs emit **one canonical, camelCase diagnostic shape** (also mirrored by the
+MCP audit records), so a failure logged in any component has the same allowlisted
+fields:
 
-**TypeScript:** `MpesaError` provides a `toJSON()` method returning `Record<string, unknown>` with `name`, `message`, `statusCode`, `requestId`, `rawResponse`, and `stack`.
+| Field | Python `to_dict()` | TypeScript `toJSON()` | Notes |
+|---|---|---|---|
+| `name` | class name | class name | e.g. `MpesaAPIError` |
+| `category` | `.category` | `.category` | coarse bucket: `mpesa`, `authentication`, `validation`, `timeout`, `connection`, `rate-limit`, `provider`, `webhook`, `circuit-breaker` |
+| `message` | redacted `.message` | redacted `.message` | inline `key=value` secrets and `Bearer`/`Basic` credentials are scrubbed |
+| `statusCode` | `.status_code` | `.statusCode` | HTTP status when applicable |
+| `errorCode` | `.error_code` / provider body | `.errorCode` | provider code when available |
+| `requestId` | `.request_id` | `.requestId` | correlation ID |
+| `retryAfter` | `.retry_after` | `.retryAfter` | seconds; `RateLimitError` only |
+| `operation` | `.operation` | `.operation` | the SDK operation that failed |
+| `environment` | `.environment` | `.environment` | `sandbox` / `production` |
+| `durationMs` | `.duration_ms` | `.durationMs` | **real measured** elapsed time, never hardcoded |
+| `cause` | `.cause` / `__context__` | `Error.cause` | typed, redacted `{ name, message, category? }` |
+| `rawResponse` | redacted `.raw_response` | redacted `.rawResponse` | provider body after the shared redaction policy |
+| `stack` | n/a | `.stack` | **development only**; omitted when `NODE_ENV=production` |
+
+Nested causes unwrap to the same category across SDKs: use `error_category(err)`
+/ `unwrapErrorCategory(err)` (and `is_mpesa_error` / `isMpesaError` for detection)
+to classify an error wrapped by your own code. MCP audit and request logs carry
+the same `requestId`, `environment`, `statusCode`, and real `durationMs` fields,
+with arguments and messages passed through the same redaction policy — no secret,
+PII, or stack trace is emitted in production.
 
 ## Resilience Features
 

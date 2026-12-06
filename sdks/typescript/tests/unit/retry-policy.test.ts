@@ -5,8 +5,9 @@ import { MpesaApiClient } from "../../src/client/client.js";
 import { MpesaAPIError, ValidationError } from "../../src/errors/index.js";
 import { CircuitBreaker } from "../../src/utils/circuit-breaker.js";
 import type { Logger, MpesaConfig } from "../../src/types/index.js";
+import { SANDBOX_BASE_URL } from "../../src/environment.js";
 
-const BASE = "https://sandbox.safaricom.co.ke";
+const BASE = SANDBOX_BASE_URL;
 const B2C_PATH = "/mpesa/b2c/v3/paymentrequest";
 const RETRYABLE = { maxRetries: 2, baseDelayMs: 1, maxDelayMs: 5 };
 // Assembled so this suite can prove the header is absent without placing the

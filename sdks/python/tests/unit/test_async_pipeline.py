@@ -6,6 +6,7 @@ import pytest
 import respx
 
 from daraja.client.async_client import AsyncMpesa
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.exceptions import (
     APIConnectionError,
     AuthenticationError,
@@ -16,7 +17,7 @@ from daraja.exceptions import (
 from daraja.utils.circuit_breaker import CircuitBreakerOpenError
 from daraja.utils.idempotency import InMemoryIdempotencyStore
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 
 _STK_RESPONSE = {
     "MerchantRequestID": "mri-1",

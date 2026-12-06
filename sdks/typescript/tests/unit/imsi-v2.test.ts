@@ -4,8 +4,9 @@ import { MpesaApiClient } from "../../src/client/client.js";
 import { IMSIService } from "../../src/services/imsi.js";
 import { IMSIV2Service } from "../../src/services/imsi-v2.js";
 import type { MpesaConfig } from "../../src/types/index.js";
+import { SANDBOX_BASE_URL } from "../../src/environment.js";
 
-const BASE = "https://sandbox.safaricom.co.ke";
+const BASE = SANDBOX_BASE_URL;
 
 function createClient(): MpesaApiClient {
   return new MpesaApiClient({

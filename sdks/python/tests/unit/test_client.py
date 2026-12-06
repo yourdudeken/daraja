@@ -10,6 +10,7 @@ import pytest
 import respx
 
 from daraja import Mpesa
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.exceptions import (
     APIConnectionError,
     AuthenticationError,
@@ -21,7 +22,7 @@ from daraja.exceptions import (
 from daraja.utils.idempotency import InMemoryIdempotencyStore
 from daraja.utils.token_cache import InMemorySharedTokenCache
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 
 _BIZ_RESPONSE = {
     "OriginatorConversationID": "oci-1",

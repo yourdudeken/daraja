@@ -625,19 +625,19 @@ describe("RateLimiters", () => {
     });
     // The override matches regardless of the environment host in the URL.
     expect(
-      router.tryAcquire("https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest"),
+      router.tryAcquire("https://api.example.invalid/mpesa/stkpush/v1/processrequest"),
     ).toBe(true);
     expect(
-      router.tryAcquire("https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest"),
+      router.tryAcquire("https://sandbox.example.invalid/mpesa/stkpush/v1/processrequest"),
     ).toBe(true);
     // Unmatched endpoints still fall through to the (small) default bucket.
-    expect(router.tryAcquire("https://api.safaricom.co.ke/other")).toBe(true);
-    expect(router.tryAcquire("https://api.safaricom.co.ke/other")).toBe(false);
+    expect(router.tryAcquire("https://api.example.invalid/other")).toBe(true);
+    expect(router.tryAcquire("https://api.example.invalid/other")).toBe(false);
   });
 
   it("normalizeEndpointKey normalizes URLs", () => {
-    expect(normalizeEndpointKey("https://api.safaricom.co.ke/mpesa/")).toBe(
-      "api.safaricom.co.ke/mpesa",
+    expect(normalizeEndpointKey("https://api.example.invalid/mpesa/")).toBe(
+      "api.example.invalid/mpesa",
     );
   });
 
@@ -646,22 +646,22 @@ describe("RateLimiters", () => {
       tokensPerSecond: 1,
       burstSize: 1,
       endpointOverrides: {
-        "api.safaricom.co.ke/mpesa/stkpush": { tokensPerSecond: 10, burstSize: 10 },
+        "api.example.invalid/mpesa/stkpush": { tokensPerSecond: 10, burstSize: 10 },
       },
     });
     // Same origin: the override's larger bucket applies.
     expect(
-      router.tryAcquire("https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest"),
+      router.tryAcquire("https://api.example.invalid/mpesa/stkpush/v1/processrequest"),
     ).toBe(true);
     expect(
-      router.tryAcquire("https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest"),
+      router.tryAcquire("https://api.example.invalid/mpesa/stkpush/v1/processrequest"),
     ).toBe(true);
     // Same path on a different origin: falls through to the default bucket.
     expect(
-      router.tryAcquire("https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest"),
+      router.tryAcquire("https://sandbox.example.invalid/mpesa/stkpush/v1/processrequest"),
     ).toBe(true);
     expect(
-      router.tryAcquire("https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest"),
+      router.tryAcquire("https://sandbox.example.invalid/mpesa/stkpush/v1/processrequest"),
     ).toBe(false);
   });
 
@@ -674,17 +674,17 @@ describe("RateLimiters", () => {
       },
     });
     // The sibling STK Push Query endpoint must not inherit the STK Push override.
-    expect(router.tryAcquire("https://api.safaricom.co.ke/mpesa/stkpushquery/v1/query")).toBe(
+    expect(router.tryAcquire("https://api.example.invalid/mpesa/stkpushquery/v1/query")).toBe(
       true,
     );
-    expect(router.tryAcquire("https://api.safaricom.co.ke/mpesa/stkpushquery/v1/query")).toBe(
+    expect(router.tryAcquire("https://api.example.invalid/mpesa/stkpushquery/v1/query")).toBe(
       false,
     );
     // The STK Push path itself still uses the override's larger bucket.
-    expect(router.tryAcquire("https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest")).toBe(
+    expect(router.tryAcquire("https://api.example.invalid/mpesa/stkpush/v1/processrequest")).toBe(
       true,
     );
-    expect(router.tryAcquire("https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest")).toBe(
+    expect(router.tryAcquire("https://api.example.invalid/mpesa/stkpush/v1/processrequest")).toBe(
       true,
     );
   });

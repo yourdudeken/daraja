@@ -22,6 +22,8 @@ the changes below.
 | STK `Password`/`Timestamp` | could be absent when no passkey was configured | fail before HTTP unless a passkey is configured or both explicit values are supplied; generated and explicit values are validated | STK Push/Query callers and TypeScript CLI users |
 | Transaction Status identifiers | either identifier optional; both accepted; MCP sent empty strings | exactly one of `TransactionID` or `OriginalConversationID` required; neither, both, or blank-only fails before HTTP and only the chosen identifier is serialized | Python/TypeScript Transaction Status callers and MCP `transaction_status` |
 | Account-balance record | first five fields parsed; sixth dropped; earlier guidance used inferred `currentBalance`/`unclearFunds` names; short records could parse partially | sixth field exposed as opaque `unmappedValue`; documented `availableBalance`/`unclearedFunds`/`reservedFunds`; non-six-part or non-decimal records raise a typed validation error | code reading account-balance fields, tolerating short records, or using the inferred names |
+| Health payload keys | `token_ok` / `python_version` / `nodeVersion` / `timestamp` sentinel keys | one camelCase schema on every surface (`status`, `tokenOk`, `environment`, `runtime: { name, version }`, `checkedAt`, optional redacted `error`); a degraded token returns HTTP 503 on all surfaces | anything that parses health JSON or switches on the old keys |
+| Error `to_dict()` / `toJSON()` shape | `name`, `message`, `statusCode`, `requestId`, `rawResponse`, and (TS) `stack` | canonical diagnostic set adds `category`, `errorCode`, `retryAfter`, `operation`, `environment`, real `durationMs`, and a typed redacted `cause`; `stack` is development-only | log shippers, error dashboards, or serializers that pin the old fields |
 
 The money change covers the STK callback `amount`, `AccountInfo` balances,
 transaction-status amounts, and the callbacks they are parsed into — see
@@ -88,6 +90,11 @@ requests are unaffected.
 - Webhook and audit-log redaction covers nested payloads, and the Python token
   cache and both queues no longer leak a token or a queued payload file with
   permissive file modes.
+- The TypeScript SDK no longer ships a stale generated `src/generated/openapi.ts`
+  or the `npm run generate` script that pointed at a non-existent
+  `../openapi/mpesa.yaml`. Both were internal build artifacts (never exported
+  from the package entry point); build and typecheck no longer reference a
+  missing OpenAPI path. Consumers importing from the package are unaffected.
 
 The full, commit-level detail is in the generated release notes for the version
 you install.

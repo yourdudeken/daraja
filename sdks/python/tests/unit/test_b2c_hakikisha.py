@@ -5,10 +5,11 @@ import pytest
 import respx
 
 from daraja import Mpesa
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.exceptions import ValidationError
 from daraja.models import B2CHakikishaRequest
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 
 
 @pytest.fixture

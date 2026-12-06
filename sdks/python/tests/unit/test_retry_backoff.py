@@ -15,8 +15,9 @@ import respx
 from httpx import Response
 
 from daraja import AsyncMpesa, Mpesa
+from daraja.environment import SANDBOX_BASE_URL
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 QUERY_URL = f"{BASE_URL}/mpesa/stkpushquery/v1/query"
 TOKEN_URL = f"{BASE_URL}/oauth/v1/generate"
 TOKEN_PARAMS = {"grant_type": "client_credentials"}

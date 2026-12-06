@@ -3,7 +3,7 @@ import os
 import pytest
 
 from daraja import Mpesa
-from daraja.environment import ENDPOINTS, get_full_url
+from daraja.environment import ENDPOINTS, get_base_url, get_full_url
 from daraja.exceptions import AuthenticationError, MpesaAPIError
 
 CONSUMER_KEY = os.environ.get("MPESA_CONSUMER_KEY", "")
@@ -412,5 +412,5 @@ class TestErrorHandling:
 
     def test_invalid_endpoint(self, client: Mpesa) -> None:
         with pytest.raises(Exception):
-            base = "https://sandbox.safaricom.co.ke"
+            base = get_base_url("sandbox")
             client._request("POST", base + "/nonexistent", {})

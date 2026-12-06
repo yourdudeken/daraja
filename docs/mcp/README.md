@@ -99,7 +99,7 @@ All endpoints live under the `/api/v1` prefix:
 | `/api/v1/mcp` | POST | JSON-RPC requests; returns JSON or a streamed SSE response |
 | `/api/v1/mcp` | GET | Server-to-client SSE stream for a session (`Mcp-Session-Id`) |
 | `/api/v1/mcp` | DELETE | Terminate a session (`Mcp-Session-Id`) |
-| `/api/v1/health` | GET | Health check (`{ status, activeSessions }`) — public |
+| `/api/v1/health` | GET | Health check (`{ status, tokenOk, environment, runtime, checkedAt }`) — public; degraded token returns HTTP 503 |
 
 ### Via Docker
 

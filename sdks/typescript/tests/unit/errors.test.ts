@@ -9,6 +9,8 @@ import {
   MpesaAPIError,
   WebhookVerificationError,
   isMpesaError,
+  unwrapErrorCategory,
+  getErrorCategory,
 } from "../../src/errors/index.js";
 
 describe("Errors", () => {
@@ -134,8 +136,7 @@ describe("canonical diagnostic shape", () => {
     expect(json.retryAfter).toBe(30);
   });
 
-  it("unwrapErrorCategory follows nested causes to the SDK error", async () => {
-    const { unwrapErrorCategory, getErrorCategory } = await import("../../src/errors/index.js");
+  it("unwrapErrorCategory follows nested causes to the SDK error", () => {
     const inner = new ValidationError("bad request");
     const outer = new Error("wrapped");
     (outer as Error & { cause?: unknown }).cause = inner;
@@ -143,7 +144,7 @@ describe("canonical diagnostic shape", () => {
     expect(getErrorCategory("MpesaAPIError")).toBe("provider");
     expect(getErrorCategory("UnknownError")).toBe("mpesa");
   });
-});
+
   it("redacts raw response secrets and PII", () => {
     const err = new MpesaAPIError("failed", {
       rawResponse: {

@@ -6,10 +6,12 @@ from daraja.exceptions import (
     APIConnectionError,
     AuthenticationError,
     CircuitBreakerOpenError,
+    MpesaAPIError,
     MpesaError,
     RateLimitError,
     TimeoutError,
     ValidationError,
+    error_category,
     is_mpesa_error,
 )
 from daraja.models import STKPushResponse, parse_typed
@@ -204,8 +206,8 @@ class TestToDictRedaction:
         assert data["durationMs"] == 12.5
         assert data["cause"]["name"] == "AuthenticationError"
         assert data["cause"]["category"] == "authentication"
-        assert "secret" not in str(data["cause"])
-        assert "token=" not in str(data)
+        assert "secret rejected" not in str(data["cause"])
+        assert data["cause"]["message"] == "token=[REDACTED] rejected"
 
     def test_rate_limit_retry_after_is_present(self):
         data = RateLimitError("slow down", retry_after=30).to_dict()
@@ -213,8 +215,6 @@ class TestToDictRedaction:
         assert data["retryAfter"] == 30
 
     def test_error_category_unwraps_nested_cause(self):
-        from daraja.exceptions import error_category
-
         inner = ValidationError("bad request")
         middle = RuntimeError("wrapped")
         middle.__cause__ = inner

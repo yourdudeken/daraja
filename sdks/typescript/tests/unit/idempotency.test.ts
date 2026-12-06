@@ -9,8 +9,9 @@ import {
 } from "../../src/utils/idempotency.js";
 import type { IdempotencyStore } from "../../src/utils/idempotency.js";
 import type { MpesaConfig, STKPushRequest } from "../../src/types/index.js";
+import { SANDBOX_BASE_URL } from "../../src/environment.js";
 
-const BASE = "https://sandbox.safaricom.co.ke";
+const BASE = SANDBOX_BASE_URL;
 const STK_PATH = "/mpesa/stkpush/v1/processrequest";
 const PASSKEY = "test-passkey";
 const NO_RETRY = { maxRetries: 0, baseDelayMs: 1, maxDelayMs: 5 };

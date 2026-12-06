@@ -3,6 +3,7 @@ import { MpesaApiClient } from "../../src/client/client.js";
 import { AuthenticationError, MpesaAPIError, ValidationError } from "../../src/errors/index.js";
 import type { MpesaConfig } from "../../src/types/index.js";
 import type { SharedTokenCache } from "../../src/utils/token-cache.js";
+import { SANDBOX_BASE_URL } from "../../src/environment.js";
 
 const mockAxiosInstance = {
   interceptors: {
@@ -518,7 +519,7 @@ describe("MpesaApiClient with mocks", () => {
       const client = createTestClient();
 
       expect(client.getEndpoint("STK_PUSH")).toBe(
-        "https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest",
+        `${SANDBOX_BASE_URL}/mpesa/stkpush/v1/processrequest`,
       );
     });
 

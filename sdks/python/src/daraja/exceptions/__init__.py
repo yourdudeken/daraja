@@ -1,6 +1,5 @@
 from typing import Any
 
-
 # Coarse category shared with the TypeScript SDK and MCP diagnostics
 # (specs/05-data-model.md section 5.6, AC-49).
 _ERROR_CATEGORY_BY_NAME: dict[str, str] = {

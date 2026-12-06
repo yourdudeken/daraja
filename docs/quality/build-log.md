@@ -441,3 +441,69 @@
 - **Observed results:** Python M6 slice `184 passed, 1 skipped in 105.26s`; full Python unit suite `728 passed, 5 skipped in 419.82s (0:06:59)`. TypeScript slice `6 files / 154 passed | 3 skipped`; `tsc` clean. `ruff` and `mypy` clean.
 - **Note:** Running the slice exposed one stale assertion (`test_utils.py::test_mask_sensitive_data` still expected the pre-C6.3 `****` partial mask). Classified as test drift from C6.3 and fixed to assert the shared `[REDACTED]` policy; no product code was changed to make it pass.
 - **Spec IDs:** `FR-09`, `FR-10`, `FR-14`, `FR-18`, `FR-19`, `FR-20`, `FR-21`, `FR-22`, `FR-23`, `FR-24`, `FR-25`, `FR-26`, `FR-40`, `AC-13`, `AC-14`, `AC-18`, `AC-19`, `AC-23`, `AC-24`, `AC-25`, `AC-26`, `AC-27`, `AC-28`, `AC-29`, `AC-30`, `AC-31`, `AC-44`, `AC-49`, `RG-08`, `RG-13`.
+
+### M7 C7.1–C7.2 Canonical camelCase health schema and degraded-status rule
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_health_check.py tests/unit/test_webhooks_health_cli.py tests/unit/test_exceptions.py -q` in `sdks\python`; `npx vitest run tests/unit/utils.test.ts tests/unit/middleware.test.ts tests/unit/errors.test.ts` in `sdks\typescript`; `npx vitest run tests/server.test.ts tests/audit.test.ts` in `mcp`.
+- **Observed results:** Python `63 passed, 1 skipped in 13.79s`; TypeScript `3 files / 117 passed | 3 skipped`; MCP `2 files / 66 passed`.
+- **Implemented behavior:** Every health surface (`daraja.health.build_health_payload`, the Flask/Django/FastAPI middleware, `createHealthCheck` with the Express/Fastify handlers, and the MCP `GET /api/v1/health` probe) emits one canonical camelCase schema — `status`, `tokenOk`, `environment`, `runtime.{name,version}`, `checkedAt`, optional redacted `error`. Legacy `token_ok`/`python_version`/`nodeVersion` runtime keys are gone (verified by scoped grep over source and tests). A degraded token yields the same HTTP 503 on every surface with mocked healthy and degraded probes. Core payload work was committed earlier in `e559489`; this build verified parity and closed the doc gap.
+- **Changed files:** (health payloads committed in `e559489`) `sdks/python/src/daraja/health.py`, `sdks/python/src/daraja/middleware/{__init__.py,flask.py,django.py}`, `sdks/typescript/src/utils/health.ts`, `sdks/typescript/src/middleware/{express.ts,fastify.ts}`, `mcp/src/transport.ts`; tests `test_health_check.py`, `utils.test.ts`, `middleware.test.ts`, `mcp/tests/transport.test.ts`.
+- **Spec IDs:** `FR-39`, `NFR-02`, `NFR-05`, `NFR-06`, `AC-46`, `AC-48`, `RG-11`.
+
+### M7 C7.3 Unified diagnostics (typed redacted causes, real durations)
+
+- **Commands / working directories:** `python -m pytest tests/unit/test_exceptions.py -q` in `sdks\python`; `npx vitest run tests/unit/errors.test.ts` in `sdks\typescript`; `npx vitest run tests/audit.test.ts tests/server.test.ts` in `mcp`.
+- **Observed results:** Python `21 passed`; TypeScript errors suite green (within the 117-passed M7 slice); MCP `66 passed`.
+- **Implemented behavior:** One allowlisted camelCase diagnostic shape across Python `MpesaError.to_dict()`, TypeScript `MpesaError.toJSON()`, and MCP audit/request logs: `name`, `category`, redacted `message`, `statusCode`, `errorCode`, `requestId`, `retryAfter`, `operation`, `environment`, real measured `durationMs`, typed redacted `cause`, redacted `rawResponse`; TypeScript `stack` is development-only and omitted under `NODE_ENV=production`. Nested causes unwrap to the same `category` via `error_category()` / `unwrapErrorCategory()`. MCP request/audit `durationMs` is a real monotonic elapsed value (floor 0.001 ms).
+- **Changed files:** `sdks/python/src/daraja/exceptions/__init__.py`, `sdks/typescript/src/errors/index.ts`, `mcp/src/audit.ts`, `mcp/src/server.ts`, `mcp/src/transport.ts`, `mcp/src/request-context.ts`; tests `test_exceptions.py`, `errors.test.ts`, `mcp/tests/audit.test.ts`.
+- **Review disposition — `@observability-engineer`:** `STATUS: gaps-found`; all findings were `low`/`info` and none is a secret/PII leak. Disposition: the Flask/Django sync-view async-probe "false degraded" signal, the cross-SDK `rawResponse` null-vs-omitted nullability drift, and the MCP health default `environment: "sandbox"` when the option is omitted are recorded as named residual risks in the release packet (`C9.4`); the shared redaction parity is already proven by the one fixture `sdks/python/tests/fixtures/redaction_cases.json` consumed by all three surfaces.
+- **Spec IDs:** `FR-18`, `FR-40`, `NFR-02`, `NFR-03`, `NFR-05`, `AC-23`, `AC-44`, `AC-49`, `RG-13`.
+
+### M7 C7.4 Generated-artifact provenance (remove stale OpenAPI artifact + script)
+
+- **Commands / working directories:** repo root `git grep -nE "generated/openapi|openapi-typescript|mpesa.yaml|npm run generate" -- sdks/typescript mcp .github docs`; `npx tsc --noEmit` and `npm run build` in `sdks\typescript`; `git grep -n "openapi/mpesa.yaml" -- sdks/typescript`.
+- **Observed results:** zero references to the stale artifact/script/source anywhere; `tsc` clean; `tsup` build success; OpenAPI static gate `PASS (0)`.
+- **Implemented behavior (AC-51 option b):** There is no canonical OpenAPI source in the repository (`openapi/` does not exist and `openapi-typescript` is not a dependency), so the stale `sdks/typescript/src/generated/openapi.ts` (928 lines) and its `.gitkeep` were removed together with the `"generate": "openapi-typescript ../openapi/mpesa.yaml …"` script. The generated module was never exported from the package entry point, so no public API changes; build and typecheck no longer resolve a missing path.
+- **Changed files:** `sdks/typescript/src/generated/openapi.ts` (deleted), `sdks/typescript/src/generated/.gitkeep` (deleted), `sdks/typescript/package.json` (1-line `generate` script removal).
+- **Spec IDs:** `FR-42`, `NFR-10`, `AC-51`, `RG-14`.
+
+### M7 C7.5 Migration notes (health rename, diagnostics, generated provenance)
+
+- **Commands / working directories:** repo root doc edits; `docs/getting-started/upgrading.md`, `docs/errors/error-handling.md`, `docs/mcp/README.md`.
+- **Observed results:** migration table now records the health-key rename (`token_ok`/`python_version`/`nodeVersion`/`timestamp` → canonical camelCase + 503 rule), the `to_dict()`/`toJSON()` diagnostic shape change, and the removal of the generated OpenAPI artifact/script; the MCP README's stale `{ status, activeSessions }` health shape was corrected to the canonical schema; the error-handling serialization section now documents the canonical allowlisted field set.
+- **Changed files:** `docs/getting-started/upgrading.md`, `docs/errors/error-handling.md`, `docs/mcp/README.md`.
+- **Spec IDs:** `FR-34`, `FR-39`, `FR-40`, `FR-42`, `NFR-06`, `AC-40`, `AC-46`, `AC-48`, `RG-11`, `RG-14`.
+
+### M7 C7.6 M7 slice (Section 10)
+
+- **Commands / working directories:** Python M7 slice, TypeScript M7 slice with `npm run typecheck` and `npm run build`, and MCP `server.test.ts`/`audit.test.ts` as recorded in C7.1–C7.3 above; then the full Python and TypeScript unit suites (see M8 C8.1).
+- **Observed results:** all M7 slice commands green; `tsc` clean; `tsup` build success. A `ruff` run surfaced 3 fixable import-order/unused-import issues introduced by the working-tree test edit; fixed (`ruff check src tests` → `All checks passed!`).
+- **Spec IDs:** `FR-39`, `FR-40`, `FR-42`, `AC-46`, `AC-48`, `AC-49`, `AC-51`, `RG-11`, `RG-13`, `RG-14`.
+
+### M8 C8.5 / C12.1 Remove live-host literals from tests and fix a stale 401 test
+
+- **Commands / working directories:** repo-root greps; `python -m pytest tests/unit -q` and `python -m ruff check src tests` in `sdks\python`; `npx vitest run tests/unit` and `npm run typecheck` in `sdks\typescript`.
+- **Observed results:** `git grep -nE "sandbox\.safaricom\.co\.ke|api\.safaricom\.co\.ke" -- sdks/python/tests sdks/typescript/tests mcp/tests` → `PASS (0)`; Python unit suite `731 passed, 5 skipped`; TypeScript unit suite `34 passed | 1 skipped (35) files`, `555 passed | 7 skipped (562)` tests; `tsc` clean; `ruff` `All checks passed!`.
+- **Implemented behavior:** Test files no longer embed the live Daraja host literal. Tests that mock the real base URL now import the SDK's own `SANDBOX_BASE_URL` constant (mock target unchanged, still no live call); pure rate-limiter/normalization utility tests use non-routable `example.invalid` hosts. The integration test uses `get_base_url("sandbox")` and remains skipped without credentials. This centralizes the literal in product code so the static gate can enforce "no live host in automated tests".
+- **Failure classification and fix (C12.1):** Running the TypeScript suite exposed `mock-server.test.ts > should surface a 401 from an API call instead of re-authenticating` failing with `Nock: No match for request`. Confirmed **pre-existing at HEAD `e559489`** (reproduced with the file stashed) and classified as a **test-bug**: the test encoded the deprecated "no re-auth on 401" contract while `client.ts` correctly implements FR-26/AC-31 (invalidate cached token and retry once; repeated 401 → `AuthenticationError`). The canonical AC-31 tests already live in `client-mock.test.ts` (`invalidates the token on 401 and retries…`, `surfaces AuthenticationError on a repeated 401 without looping`). The stale mock-server test was rewritten to assert the real contract (two token fetches, two API attempts, `AuthenticationError`, no pending mocks). Re-ran the file (`13 passed`) and the full TypeScript unit suite (green). No product code was changed to make it pass.
+- **Changed files:** `sdks/python/tests/unit/{test_client,test_async_client,test_async_pipeline,test_b2c_hakikisha,test_c2b,test_health_check,test_idempotency,test_lipa_na_bonga,test_mobile_center,test_mock_server,test_money_retry_policy,test_query_org_info,test_retry_backoff,test_utils,test_exceptions}.py`, `sdks/python/tests/integration/test_sandbox.py`, `sdks/typescript/tests/unit/{c2b,client-mock,idempotency,imsi-v2,mock-server,retry-policy,utils}.test.ts`.
+- **Spec IDs:** `NFR-03`, `NFR-04`, `AC-23`, `AC-27`, `AC-31`, `AC-38`, `FR-26`, `FR-33`, `NFR-11`.
+
+### M8 C8.1 Full offline suites with coverage (mock-only)
+
+- **Commands / working directories:** `python -m pytest tests/unit --cov=daraja --cov-report=term-missing -q` in `sdks\python`; `npm run test:coverage` in `sdks\typescript` and in `mcp`.
+- **Observed results:** Python `731 passed, 5 skipped`, coverage **90.71%** (required 80.0% met). TypeScript `npm run test:coverage` green — statements **91.2%**, branches **83.55%**, functions **93.67%**, lines **92.15%** (34 files passed, packaging skipped on Windows). MCP `npm run test:coverage` green — statements **89.65%**, branches **84.73%**, functions **87.78%**, lines **90.23%** (7 files / 198 tests).
+- **Implemented behavior:** All corrected endpoints, headers, payloads, parsing paths, webhooks, and tools are exercised with mocks only (`respx`, `nock`, injected SDK clients, local in-process MCP harness). No live Daraja call, credential, production shortcode, or customer MSISDN is used.
+- **Spec IDs:** `FR-33`, `NFR-04`, `AC-38`, `AC-43`.
+
+### M8 C8.2 Static gates (Section 9)
+
+- **Commands / working directories:** repo root; the six `git grep` gates from `plans/08-build-checklist.md` §9.
+- **Observed results:**
+  - `as never` in `mcp/src/tools` → `PASS (0)`.
+  - `X-Idempotency-Key` in `sdks mcp docs` → `PASS (0)`.
+  - `x-mpesa-signature` in `sdks mcp docs` → `PASS (0)`.
+  - `token_ok|python_version|nodeVersion` in `sdks mcp` → one match: `sdks/python/pyproject.toml:106 python_version = "3.11"`, which is the **`[tool.mypy]` tooling setting**, not a health runtime key. Scoped to source and tests (`git grep … -- sdks/python/src sdks/python/tests sdks/typescript/src sdks/typescript/tests mcp/src mcp/tests`) → `PASS (0)`. Recorded as a documented non-runtime exception; no canonical payload constructor emits a legacy health key.
+  - `openapi/mpesa.yaml` in `sdks/typescript` → `PASS (0)`.
+  - live host (`sandbox|api.safaricom.co.ke`) in `sdks/*/tests mcp/tests` → `PASS (0)`.
+- **Spec IDs:** `FR-01`, `FR-03`, `FR-27`, `FR-39`, `FR-42`, `NFR-04`, `NFR-10`, `AC-01`, `AC-02`, `AC-04`, `AC-32`, `AC-38`, `AC-48`, `AC-51`, `RG-02`, `RG-04`, `RG-11`, `RG-14`.

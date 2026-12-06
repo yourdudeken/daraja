@@ -18,11 +18,12 @@ import respx
 
 from daraja import Mpesa
 from daraja.client.async_client import AsyncMpesa
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.exceptions import MpesaAPIError, RateLimitError, ValidationError
 from daraja.models import MpesaConfig
 from daraja.utils.circuit_breaker import CircuitBreakerOpenError, CircuitState
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 B2C_URL = f"{BASE_URL}/mpesa/b2c/v3/paymentrequest"
 STK_URL = f"{BASE_URL}/mpesa/stkpush/v1/processrequest"
 REVERSAL_URL = f"{BASE_URL}/mpesa/reversal/v1/request"

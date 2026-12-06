@@ -14,6 +14,7 @@ import respx
 
 from daraja.client import Mpesa
 from daraja.client.async_client import AsyncMpesa
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.exceptions import MpesaAPIError
 from daraja.utils.idempotency import (
     READ_STYLE_OPERATIONS,
@@ -21,7 +22,7 @@ from daraja.utils.idempotency import (
     generate_idempotency_key,
 )
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 STK_PATH = "/mpesa/stkpush/v1/processrequest"
 BALANCE_PATH = "/mpesa/accountbalance/v1/query"
 

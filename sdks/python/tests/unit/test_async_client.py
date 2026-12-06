@@ -10,6 +10,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 import daraja.client.async_client as async_module
 from daraja.client.async_client import AsyncMpesa
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.models import (
     B2CRequest,
     B2PochiRequest,
@@ -684,7 +685,7 @@ async def test_async_shared_cache_hit_respects_entry_expiry():
         cache.set("mpesa:token:sandbox:test-key", "cached-token", -1)
         with respx.mock:
             respx.get(
-                "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+                f"{SANDBOX_BASE_URL}/oauth/v1/generate",
                 params={"grant_type": "client_credentials"},
             ).respond(200, json={"access_token": "fresh-token", "expires_in": 3599})
             assert await client._token_manager.get_token() == "fresh-token"
@@ -719,7 +720,7 @@ async def test_async_invalidate_purges_shared_cache():
         assert cache.get("mpesa:token:sandbox:test-key") is None
         with respx.mock:
             respx.get(
-                "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+                f"{SANDBOX_BASE_URL}/oauth/v1/generate",
                 params={"grant_type": "client_credentials"},
             ).respond(200, json={"access_token": "fresh-token", "expires_in": 3599})
             assert await client._token_manager.get_token() == "fresh-token"
@@ -742,7 +743,7 @@ async def test_async_concurrent_token_requests_coalesce_to_one_fetch():
 
     with respx.mock:
         respx.get(
-            "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+            f"{SANDBOX_BASE_URL}/oauth/v1/generate",
             params={"grant_type": "client_credentials"},
         ).mock(side_effect=_slow_auth)
 
@@ -776,7 +777,7 @@ async def test_async_invalidate_discards_a_token_fetched_before_it():
 
     with respx.mock:
         respx.get(
-            "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+            f"{SANDBOX_BASE_URL}/oauth/v1/generate",
             params={"grant_type": "client_credentials"},
         ).mock(side_effect=_slow_auth)
 
@@ -967,7 +968,7 @@ async def test_async_shared_cache_read_failure_degrades_to_oauth():
     try:
         with respx.mock:
             respx.get(
-                "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+                f"{SANDBOX_BASE_URL}/oauth/v1/generate",
                 params={"grant_type": "client_credentials"},
             ).respond(200, json={"access_token": "fresh-token", "expires_in": 3599})
             assert await client._token_manager.get_token() == "fresh-token"
@@ -997,7 +998,7 @@ async def test_async_shared_cache_timeout_degrades_to_oauth(monkeypatch):
     try:
         with respx.mock:
             respx.get(
-                "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+                f"{SANDBOX_BASE_URL}/oauth/v1/generate",
                 params={"grant_type": "client_credentials"},
             ).respond(200, json={"access_token": "fresh-token", "expires_in": 3599})
             assert await client._token_manager.get_token() == "fresh-token"
@@ -1017,7 +1018,7 @@ async def test_async_shared_cache_write_failure_does_not_fail_the_call():
         cache.set = explode  # type: ignore[method-assign]
         with respx.mock:
             respx.get(
-                "https://sandbox.safaricom.co.ke/oauth/v1/generate",
+                f"{SANDBOX_BASE_URL}/oauth/v1/generate",
                 params={"grant_type": "client_credentials"},
             ).respond(200, json={"access_token": "fresh-token", "expires_in": 3599})
             assert await client._token_manager.get_token() == "fresh-token"

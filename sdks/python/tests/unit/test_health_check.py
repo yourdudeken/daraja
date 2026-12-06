@@ -15,9 +15,10 @@ import respx
 from httpx import Response
 
 from daraja import AsyncMpesa, Mpesa, __version__
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.health import create_async_health_endpoint, create_health_endpoint
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 TOKEN_URL = f"{BASE_URL}/oauth/v1/generate"
 TOKEN_PARAMS = {"grant_type": "client_credentials"}
 
