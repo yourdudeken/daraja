@@ -69,8 +69,29 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: mcp/package-lock.json
-      - run: npm ci
+          cache-dependency-path: |
+            sdks/typescript/package-lock.json
+            mcp/package-lock.json
+      - name: Install and build workspace SDK
+        working-directory: sdks/typescript
+        run: |
+          npm ci
+          npm run build
+      - name: Install MCP
+        run: npm ci
       - run: npm run lint
       - run: npm run test:coverage
       - run: npm run build
+
+  certificates:
+    name: Certificate provenance and expiry
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install certificate parser
+        run: pip install cryptography
+      - name: Verify vendored M-Pesa certificates (hard fail on expiry)
+        run: python scripts/check_certificates.py

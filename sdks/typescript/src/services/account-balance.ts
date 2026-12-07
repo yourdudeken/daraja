@@ -1,5 +1,6 @@
 import { MpesaApiClient } from "../client/client.js";
-import { Validation } from "../utils/index.js";
+import { ValidationError } from "../errors/index.js";
+import { asCallbackObject, assertResponseContract, resolveInitiatorSecurityValues, Validation } from "../utils/index.js";
 import type {
   AccountBalanceRequest,
   AccountBalanceResponse,
@@ -21,7 +22,15 @@ export interface AccountInfo {
   availableBalance: string;
   unclearedFunds: string;
   reservedFunds: string;
+  /**
+   * Sixth documented field, preserved verbatim rather than discarded. It is
+   * **not** used by any financial calculation; treat it as opaque metadata
+   * (FR-06, AC-46).
+   */
+  unmappedValue: string;
 }
+
+const DECIMAL_PATTERN = /^-?\d+(\.\d+)?$/;
 
 export class AccountBalanceService {
   constructor(private readonly client: MpesaApiClient) {}
@@ -29,10 +38,15 @@ export class AccountBalanceService {
   async query(request: AccountBalanceRequest): Promise<AccountBalanceResponse> {
     Validation.requiredNumber(request.PartyA, "PartyA");
     const config = this.client.getConfig();
+    const credentials = resolveInitiatorSecurityValues(
+      request.Initiator,
+      request.SecurityCredential,
+      config,
+    );
     const payload: AccountBalanceRequest = {
       ...request,
-      SecurityCredential: request.SecurityCredential || config.securityCredential,
-      Initiator: request.Initiator || config.initiatorName,
+      SecurityCredential: credentials.securityCredential,
+      Initiator: credentials.initiator,
       IdentifierType: request.IdentifierType ?? 4,
     };
     return this.client.post<AccountBalanceResponse>(
@@ -47,7 +61,16 @@ export class AccountBalanceService {
     resultDescription: string;
     balances?: AccountBalanceResult;
   } {
-    const result = payload.Result;
+    const body = asCallbackObject(payload, "account balance callback payload");
+    const result = asCallbackObject(
+      body.Result,
+      "account balance callback Result",
+    ) as unknown as MpesaResult["Result"];
+    assertResponseContract(
+      result as unknown as Record<string, unknown>,
+      "account balance callback Result",
+      ["ResultType", "ResultCode", "ResultDesc", "OriginatorConversationID", "ConversationID", "TransactionID"],
+    );
     const details: Record<string, string | number> = {};
 
     if (result.ResultParameters?.ResultParameter) {
@@ -71,35 +94,60 @@ export class AccountBalanceService {
     };
   }
 
-  private static parseBalanceString(balanceStr: string): AccountBalanceResult {
+  static parseBalanceString(balanceStr: string): AccountBalanceResult {
     const accounts = balanceStr.split("&");
     const result: AccountBalanceResult = {};
 
-    for (const account of accounts) {
+    accounts.forEach((account, index) => {
       const parts = account.split("|");
-      if (parts.length >= 6) {
-        const info: AccountInfo = {
-          accountName: parts[0]!,
-          currency: parts[1]!,
-          availableBalance: parts[2]!,
-          unclearedFunds: parts[3]!,
-          reservedFunds: parts[4]!,
-        };
+      // Exactly six documented fields: name|currency|available|uncleared|
+      // reserved|unmapped. A short record would silently drop money fields, so
+      // reject it instead of parsing a partial record (FR-06, AC-10, AC-46).
+      if (parts.length !== 6) {
+        throw new ValidationError(
+          `Malformed account balance record ${index}: expected 6 pipe-separated fields, got ${parts.length}`,
+        );
+      }
 
-        const name = info.accountName.toLowerCase().replace(/\s+/g, "");
-        if (name.includes("working")) {
-          result.workingAccount = info;
-        } else if (name.includes("utility")) {
-          result.utilityAccount = info;
-        } else if (name.includes("charge")) {
-          result.chargesPaidAccount = info;
-        } else if (name.includes("settlement")) {
-          result.organizationSettlementAccount = info;
-        } else if (name.includes("float")) {
-          result.floatAccount = info;
+      const [accountName, currency, availableBalance, unclearedFunds, reservedFunds, unmappedValue] =
+        parts as [string, string, string, string, string, string];
+
+      const amounts: Record<string, string> = {
+        availableBalance,
+        unclearedFunds,
+        reservedFunds,
+        unmappedValue,
+      };
+      for (const [field, value] of Object.entries(amounts)) {
+        if (!DECIMAL_PATTERN.test(value)) {
+          throw new ValidationError(
+            `Malformed account balance record ${index}: non-decimal ${field}`,
+          );
         }
       }
-    }
+
+      const info: AccountInfo = {
+        accountName,
+        currency,
+        availableBalance,
+        unclearedFunds,
+        reservedFunds,
+        unmappedValue,
+      };
+
+      const name = info.accountName.toLowerCase().replace(/\s+/g, "");
+      if (name.includes("working")) {
+        result.workingAccount = info;
+      } else if (name.includes("utility")) {
+        result.utilityAccount = info;
+      } else if (name.includes("charge")) {
+        result.chargesPaidAccount = info;
+      } else if (name.includes("settlement")) {
+        result.organizationSettlementAccount = info;
+      } else if (name.includes("float")) {
+        result.floatAccount = info;
+      }
+    });
 
     return result;
   }

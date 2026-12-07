@@ -1,4 +1,5 @@
 import json
+import logging
 
 import httpx
 import pytest
@@ -6,8 +7,9 @@ import respx
 from httpx import Response
 
 from daraja import Mpesa
+from daraja.environment import SANDBOX_BASE_URL
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 
 
 @pytest.fixture
@@ -167,7 +169,7 @@ class TestRetryMock:
                 "CustomerMessage": "Success",
             })
 
-        router.route(method="POST", url=f"{BASE_URL}/mpesa/stkpush/v1/processrequest").mock(
+        router.route(method="GET", url=f"{BASE_URL}/mpesa/stkpushquery/v1/query").mock(
             side_effect=response_handler,
         )
 
@@ -175,9 +177,7 @@ class TestRetryMock:
         client._config.retry_config.base_delay_ms = 10
         client._config.retry_config.max_delay_ms = 100
 
-        result = client._request("POST", f"{BASE_URL}/mpesa/stkpush/v1/processrequest", {
-            "Amount": 100,
-        })
+        result = client._request("GET", f"{BASE_URL}/mpesa/stkpushquery/v1/query")
 
         assert result["ResponseCode"] == "0"
         assert attempts[0] == 3
@@ -193,7 +193,7 @@ class TestRetryMock:
             attempts[0] += 1
             return Response(500, json={"errorMessage": "Server Error"})
 
-        router.route(method="POST", url=f"{BASE_URL}/mpesa/stkpush/v1/processrequest").mock(
+        router.route(method="GET", url=f"{BASE_URL}/mpesa/stkpushquery/v1/query").mock(
             side_effect=response_handler,
         )
 
@@ -203,9 +203,7 @@ class TestRetryMock:
 
         from daraja.exceptions import MpesaAPIError
         with pytest.raises(MpesaAPIError):
-            client._request("POST", f"{BASE_URL}/mpesa/stkpush/v1/processrequest", {
-                "Amount": 100,
-            })
+            client._request("GET", f"{BASE_URL}/mpesa/stkpushquery/v1/query")
 
         assert attempts[0] == 3
 
@@ -387,6 +385,38 @@ class TestMappedErrorShape:
         assert isinstance(err.__context__, httpx.HTTPStatusError)
         assert err.cause is None
         assert not hasattr(err, "response")
+
+    @respx.mock
+    def test_api_error_log_does_not_emit_raw_body(
+        self, client: Mpesa, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Provider bodies stay out of logs (FR-18, NFR-03, AC-23, RG-13).
+
+        The body is retained on ``raw_response`` for redacted diagnostics, but
+        the client logger must never emit it unredacted.
+        """
+        from daraja.exceptions import MpesaAPIError
+
+        sentinel = "LEAK-SENTINEL-9f3c"
+        _mock_auth(respx, "log-token")
+        respx.post(f"{BASE_URL}/mpesa/stkpush/v1/processrequest").respond(
+            400,
+            json={
+                "requestId": "req-400-2",
+                "errorCode": "400.002.02",
+                "errorMessage": sentinel,
+            },
+        )
+
+        with caplog.at_level(logging.DEBUG, logger="mpesa"):
+            with pytest.raises(MpesaAPIError):
+                client._request(
+                    "POST", f"{BASE_URL}/mpesa/stkpush/v1/processrequest", {}
+                )
+
+        assert sentinel not in caplog.text
+        # The allowlisted diagnostic fields remain.
+        assert any("API error response" in record.message for record in caplog.records)
 
 
 class TestMoneyWireForm:

@@ -1,8 +1,13 @@
 # ruff: noqa: E402
 import base64
+import binascii
+import os
 import random
-from datetime import datetime
+import re
+from datetime import UTC, datetime
 from typing import Any
+
+from daraja.exceptions import ValidationError
 
 
 def generate_timestamp() -> str:
@@ -14,12 +19,77 @@ def generate_password(shortcode: int | str, passkey: str, timestamp: str) -> str
     return base64.b64encode(to_encode.encode()).decode()
 
 
+def resolve_stk_auth_values(
+    shortcode: int | str,
+    password: str | None,
+    timestamp: str | None,
+    passkey: str | None,
+) -> tuple[str, str]:
+    """Resolve and validate STK Password/Timestamp before any HTTP attempt.
+
+    Empty values are the existing sentinel for generation. Explicit values are
+    an approved alternative to a configured passkey; they must still be
+    structurally consistent. When a passkey is available, exact derivation is
+    enforced. Error messages never include secret material.
+    """
+    supplied_password = (password or "").strip()
+    supplied_timestamp = (timestamp or "").strip()
+    configured_passkey = (passkey or "").strip()
+
+    if bool(supplied_password) != bool(supplied_timestamp):
+        raise ValidationError("STK Password and Timestamp must be provided together")
+
+    if not supplied_password and not supplied_timestamp:
+        if not configured_passkey:
+            raise ValidationError("STK passkey or explicit Password and Timestamp are required")
+        generated_timestamp = generate_timestamp()
+        supplied_password = generate_password(shortcode, configured_passkey, generated_timestamp)
+        supplied_timestamp = generated_timestamp
+
+    if not re.fullmatch(r"[0-9]{14}", supplied_timestamp):
+        raise ValidationError("STK Timestamp must be 14 digits")
+
+    try:
+        decoded_bytes = base64.b64decode(supplied_password, validate=True)
+        if base64.b64encode(decoded_bytes).decode() != supplied_password:
+            raise binascii.Error
+        decoded = decoded_bytes.decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        raise ValidationError("STK Password must be valid base64") from None
+
+    prefix = str(shortcode)
+    if not decoded.startswith(prefix) or not decoded.endswith(supplied_timestamp):
+        raise ValidationError("STK Password is inconsistent with BusinessShortCode/Timestamp")
+    middle = decoded[len(prefix) : len(decoded) - len(supplied_timestamp)]
+    if not middle:
+        raise ValidationError("STK Password is inconsistent with BusinessShortCode/Timestamp")
+    if configured_passkey and decoded != f"{shortcode}{configured_passkey}{supplied_timestamp}":
+        raise ValidationError("STK Password is inconsistent with the configured passkey")
+    return supplied_password, supplied_timestamp
+
+
 def generate_security_credential(password: str, cert_path: str) -> str:
     from cryptography import x509
     from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
     with open(cert_path, "rb") as f:
         cert = x509.load_pem_x509_certificate(f.read())
+
+    # An expired certificate cannot protect a security credential: fail fast
+    # with an actionable message instead of emitting a silently unusable value
+    # (FR-23, AC-28, NFR-08). The bundled certificate's expiry is also enforced
+    # in CI/release by `scripts/check_certificates.py`.
+    expiry = getattr(cert, "not_valid_after_utc", None)
+    if expiry is None:  # cryptography < 42
+        expiry = cert.not_valid_after.replace(tzinfo=UTC)
+    if expiry <= datetime.now(UTC):
+        name = os.path.basename(cert_path)
+        raise ValidationError(
+            f"M-Pesa certificate '{name}' expired on {expiry:%Y-%m-%d} and cannot generate "
+            "a SecurityCredential. Replace the vendored certificate with the current official "
+            "Daraja certificate (see docs/security/certificate-provenance.md) before "
+            "configuring initiatorPassword/initiator_password."
+        )
 
     pub_key = cert.public_key()
     if not isinstance(pub_key, rsa.RSAPublicKey):
@@ -34,22 +104,12 @@ def generate_security_credential(password: str, cert_path: str) -> str:
 
 
 def mask_sensitive_data(data: dict[str, Any]) -> dict[str, Any]:
-    sensitive_keys = {
-        "consumerKey",
-        "consumerSecret",
-        "Password",
-        "SecurityCredential",
-        "passkey",
-        "securityCredential",
-        "initiatorPassword",
-        "InitiatorPassword",
-    }
-    masked = dict(data)
-    for key in sensitive_keys:
-        if key in masked:
-            val = str(masked[key])
-            masked[key] = f"{val[:4]}****" if len(val) > 4 else "****"
-    return masked
+    """Apply the shared redaction policy (secret subtrees fully removed)."""
+    # Imported lazily to avoid a package-init cycle: redaction is a leaf module.
+    from daraja.utils.redaction import redact
+
+    redacted = redact(data)
+    return redacted if isinstance(redacted, dict) else {}
 
 
 def is_phone_number_valid(phone: int | str) -> bool:
@@ -91,7 +151,7 @@ from daraja.utils.idempotency import (
     generate_idempotency_key,
 )
 from daraja.utils.metrics import MetricsCollector, NoopMetricsCollector, PrometheusMetricsCollector
-from daraja.utils.redaction import redact, scrub_secrets
+from daraja.utils.redaction import redact, scrub_output, scrub_secrets
 from daraja.utils.structured_logger import StructuredLogger
 from daraja.utils.token_cache import (
     InMemorySharedTokenCache,
@@ -121,6 +181,7 @@ __all__ = [
     "validate_amount",
     "calculate_backoff",
     "redact",
+    "scrub_output",
     "scrub_secrets",
     "execute_batch",
     "execute_batch_async",

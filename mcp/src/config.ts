@@ -88,6 +88,12 @@ export interface ToolPolicy {
   readOnly: boolean;
   /** When set, only the listed tools are exposed (intersected with readOnly). */
   allowedTools?: string[];
+  /** Production money tools require a matching per-call confirmation token unless dry-run is active. */
+  requireConfirmation?: boolean;
+  /** Validate tool inputs without invoking SDK service methods. */
+  dryRun?: boolean;
+  /** Secret supplied by an operator and echoed by a human approver for a production money call. */
+  confirmationToken?: string;
 }
 
 export function loadConfig(): MpesaConfig {
@@ -184,11 +190,32 @@ export function loadMcpServerConfig(): McpServerConfig {
   };
 }
 
-export function loadToolPolicy(): ToolPolicy {
+export function loadToolPolicy(environment?: string): ToolPolicy {
   const readOnly = process.env.MCP_READONLY_MODE === "true";
   const allowed = (process.env.MCP_ALLOWED_TOOLS ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  return { readOnly, allowedTools: allowed.length > 0 ? allowed : undefined };
+  const dryRun = process.env.MCP_DRY_RUN === "true";
+  const confirmationToken = process.env.MCP_CONFIRMATION_TOKEN || undefined;
+  const production = environment !== undefined && environment !== "sandbox";
+
+  // Fail closed: production money tools are unusable until an operator chooses
+  // either dry-run mode or a per-call confirmation token. Auth is never weakened
+  // as a substitute for this gate.
+  if (production && !dryRun && !confirmationToken) {
+    throw new ConfigError(
+      "Production MCP money tools require MCP_CONFIRMATION_TOKEN or MCP_DRY_RUN=true. " +
+        "Set a confirmation token for human-approved calls, or enable dry-run mode " +
+        "so no SDK service call is made.",
+    );
+  }
+
+  return {
+    readOnly,
+    allowedTools: allowed.length > 0 ? allowed : undefined,
+    requireConfirmation: !dryRun && Boolean(confirmationToken),
+    dryRun,
+    confirmationToken,
+  };
 }

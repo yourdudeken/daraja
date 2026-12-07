@@ -108,6 +108,7 @@ class TestModels:
             Initiator="testapi",
             SecurityCredential="cred",
             CommandID="TransactionStatusQuery",
+            TransactionID="QKH09V3RVP",
             PartyA=600782,
             ResultURL="https://example.com/result",
             QueueTimeOutURL="https://example.com/timeout",

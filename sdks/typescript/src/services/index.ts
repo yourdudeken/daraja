@@ -9,6 +9,7 @@ export { DynamicQRService } from "./dynamic-qr.js";
 export { BusinessGoodsService } from "./business-goods.js";
 export { QueryOrgInfoService } from "./query-org-info.js";
 export { IMSIService } from "./imsi.js";
+export { IMSIV2Service } from "./imsi-v2.js";
 export { IoTSIMService } from "./iot.js";
 export { B2PochiService } from "./b2pochi.js";
 export { LipaNaBongaService } from "./lipa-na-bonga.js";

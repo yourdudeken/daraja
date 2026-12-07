@@ -78,7 +78,7 @@ const response = await mpesa.reversal.reverse({
 
 ## Notes
 
-- `Initiator` and `SecurityCredential` are auto-filled from the SDK configuration when omitted.
+- `Initiator` and `SecurityCredential` are auto-filled from the SDK configuration when omitted; request values take precedence. TypeScript fails before HTTP with a field-only `ValidationError` if either value is absent from both the request and resolved config.
 - The reversal result is delivered asynchronously via the `ResultURL` callback.
 - `RecieverIdentifierType` defaults to `11`. Note the typo (`Reciever`) is in the M-Pesa API itself.
 - Only completed transactions can be reversed. Pending or failed transactions cannot be reversed.

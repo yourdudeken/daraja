@@ -2,11 +2,46 @@
 import hashlib
 import hmac
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
-from daraja.models import Logger, STKCallbackPayload, _get_logger, _parse_decimal
+from daraja.exceptions import WebhookVerificationError
+from daraja.models import (
+    Logger,
+    STKCallbackPayload,
+    _get_logger,
+    _parse_decimal,
+    parse_typed,
+)
 
 WebhookHandler = Callable[[str, Any], None]
+
+_SUPPORTED_ALGORITHMS = frozenset({"hmac-sha256"})
+
+
+@dataclass(frozen=True)
+class WebhookVerificationContext:
+    """Raw request bytes and check value supplied by a trusted ingress point."""
+
+    raw_body: str
+    check_value: str
+    secret: str | None = None
+    header: str | None = None
+    algorithm: str | None = None
+
+
+def _non_empty(value: str | None) -> str | None:
+    normalized = value.strip() if value else None
+    return normalized or None
+
+
+def _normalize_algorithm(algorithm: str | None) -> str | None:
+    normalized = _non_empty(algorithm)
+    return normalized.lower() if normalized else None
+
+
+def _verification_error(message: str) -> WebhookVerificationError:
+    return WebhookVerificationError(message)
 
 
 class WebhookManager:
@@ -14,33 +49,88 @@ class WebhookManager:
         self,
         logger: Logger | None = None,
         secret: str | None = None,
-        verify_signature: bool = False,
+        verify_signature: bool = True,
+        *,
+        header: str | None = None,
+        algorithm: str | None = None,
     ) -> None:
-        # Fail closed: enabling verification without a secret used to silently
-        # perform no verification at all. Refuse to construct.
-        if verify_signature and not secret:
-            raise ValueError(
-                "verify_signature=True requires a secret; refusing to start with "
-                "signature verification silently disabled."
-            )
         self._handlers: dict[str, list[WebhookHandler]] = {}
-        self._secret = secret
+        # Verification is an internal SDK policy and stays on by default.
+        # Missing policy values reject at dispatch rather than silently
+        # turning verification off.
+        self._secret = _non_empty(secret)
+        self._header = _non_empty(header)
+        self._algorithm = _normalize_algorithm(algorithm)
         self._verify_signature = verify_signature
         self._logger = _get_logger(logger)
 
     @property
     def verification_enabled(self) -> bool:
-        """Whether signature verification is enabled for this manager."""
+        """Whether callback authenticity verification is enabled."""
         return self._verify_signature
+
+    @property
+    def has_complete_policy(self) -> bool:
+        """Whether the manager itself carries a complete, supported policy."""
+        return bool(
+            self._secret
+            and self._header
+            and self._algorithm
+            and self._algorithm in _SUPPORTED_ALGORITHMS
+        )
+
+    @property
+    def check_value_header(self) -> str | None:
+        """Configured check-value header name. The secret is never exposed."""
+        return self._header
+
+    @property
+    def configured_algorithm(self) -> str | None:
+        """Configured internal algorithm identifier."""
+        return self._algorithm
 
     @property
     def has_secret(self) -> bool:
         """Whether a verification secret is configured on this manager.
 
-        The middleware consults this so a fully-configured manager is never
+        The middleware consults this so a configured manager is never
         silently bypassed; the secret value itself is never exposed.
         """
-        return bool(self._secret)
+        return self._secret is not None
+
+    def _resolve_policy(
+        self, context: WebhookVerificationContext | None
+    ) -> tuple[str, str, str]:
+        secret = _non_empty(context.secret if context else None) or self._secret
+        header = _non_empty(context.header if context else None) or self._header
+        algorithm = _normalize_algorithm(context.algorithm if context else None) or self._algorithm
+
+        if not secret or not header or not algorithm:
+            raise _verification_error(
+                "Webhook authenticity verification requires an explicitly "
+                "configured secret, header, and algorithm."
+            )
+        if algorithm not in _SUPPORTED_ALGORITHMS:
+            raise _verification_error(f"Unsupported webhook authenticity algorithm: {algorithm}")
+        return secret, header, algorithm
+
+    def verify_authenticity(self, context: WebhookVerificationContext | None = None) -> None:
+        """Verify raw request bytes against the effective internal policy.
+
+        Missing policy values, missing inputs, and mismatches raise the typed
+        ``WebhookVerificationError`` instead of dispatching.
+        """
+        secret, _, _ = self._resolve_policy(context)
+        if not context or not context.raw_body:
+            raise _verification_error(
+                "Webhook authenticity verification requires the raw request body."
+            )
+        if not context.check_value:
+            raise _verification_error("Webhook authenticity verification requires a check value.")
+        if not self.verify_signature(context.raw_body, context.check_value, secret):
+            raise _verification_error(
+                "Webhook authenticity check value does not match the raw request body."
+            )
 
     def on(self, event_type: str, handler: WebhookHandler) -> None:
         if event_type not in self._handlers:
@@ -52,7 +142,16 @@ class WebhookManager:
         if event_type in self._handlers:
             self._handlers[event_type] = [h for h in self._handlers[event_type] if h != handler]
 
-    def emit(self, event_type: str, payload: Any) -> None:
+    def emit(
+        self, event_type: str, payload: Any, context: WebhookVerificationContext | None = None
+    ) -> None:
+        """Verify, then dispatch. Direct unverified emission is rejected."""
+        if self._verify_signature:
+            self.verify_authenticity(context)
+        self.dispatch_verified_event(event_type, payload)
+
+    def dispatch_verified_event(self, event_type: str, payload: Any) -> None:
+        """Dispatch an event already admitted by a verified ingress point."""
         handlers = self._handlers.get(event_type, [])
         if not handlers:
             self._logger.debug("No handlers registered for event", extra={"event": event_type})
@@ -72,7 +171,7 @@ class WebhookManager:
             raise errors[0]
 
     def parse_stk_callback(self, body: dict[str, Any]) -> dict[str, Any]:
-        payload = STKCallbackPayload(**body)
+        payload = parse_typed(STKCallbackPayload, body, label="STK callback")
         callback = payload.Body.stkCallback
         result = {
             "success": callback.ResultCode == 0,
@@ -145,6 +244,7 @@ from daraja.webhooks.retry import DeliveryRecord, WebhookRetryQueue
 __all__ = [
     "WebhookManager",
     "WebhookHandler",
+    "WebhookVerificationContext",
     "WebhookRetryQueue",
     "DeliveryRecord",
     "PersistentWebhookRetryQueue",

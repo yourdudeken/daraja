@@ -6,6 +6,7 @@ import { B2PochiService } from "../../src/services/b2pochi.js";
 import { BillManagerService } from "../../src/services/bill-manager.js";
 import { DynamicQRService } from "../../src/services/dynamic-qr.js";
 import { IMSIService } from "../../src/services/imsi.js";
+import { IMSIV2Service } from "../../src/services/imsi-v2.js";
 import { MobileCenterService } from "../../src/services/mobile-center.js";
 import { MobileNumberValidationService } from "../../src/services/mobile-number-validation.js";
 import { PullTransactionsService } from "../../src/services/pull-transactions.js";
@@ -151,6 +152,36 @@ describe("B2CService", () => {
     ).rejects.toThrow(ValidationError);
   });
 
+  it("requires and serializes the B2C originator and queue timeout field", async () => {
+    const client = createFakeClient();
+    const service = new B2CService(client);
+    await expect(
+      service.send(baseRequest({ OriginatorConversationID: undefined as unknown as string })),
+    ).rejects.toThrow(ValidationError);
+    await expect(
+      service.send(baseRequest({ OriginatorConversationID: "   " })),
+    ).rejects.toThrow(ValidationError);
+    await expect(
+      service.send(baseRequest({ QueueTimeOutURL: "" })),
+    ).rejects.toThrow(ValidationError);
+    expect(client.post).not.toHaveBeenCalled();
+
+    await service.send(
+      baseRequest({
+        OriginatorConversationID: " merchant-generated-id ",
+        QueueTimeOutURL: " https://example.com/queue ",
+      }),
+    );
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/B2C",
+      expect.objectContaining({
+        OriginatorConversationID: " merchant-generated-id ",
+        QueueTimeOutURL: " https://example.com/queue ",
+      }),
+      "B2C",
+    );
+  });
+
   it("send injects security credential and initiator", async () => {
     const client = createFakeClient();
     const service = new B2CService(client);
@@ -169,6 +200,7 @@ describe("B2CService", () => {
     expect(client.post).toHaveBeenCalledWith(
       "/endpoint/B2C",
       expect.objectContaining({ CommandID: "BusinessPayment" }),
+      "B2C",
     );
   });
 
@@ -231,60 +263,84 @@ describe("B2PochiService", () => {
 });
 
 describe("BillManagerService", () => {
-  it("optIn posts to BILL_MANAGER_OPTIN endpoint", async () => {
+  const appKey = "test-bill-manager-app-key";
+  const headers = { appKey };
+
+  it("optIn posts to BILL_MANAGER_OPTIN endpoint with the appKey header", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { appKey: "app-key", appSecret: "app-secret" };
     await service.optIn(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_OPTIN", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_OPTIN", request, undefined, headers,
+    );
   });
 
   it("sendSingleInvoice posts to BILL_MANAGER_SINGLE_INVOICE endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { invoiceNumber: "INV-1" };
     await service.sendSingleInvoice(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_SINGLE_INVOICE", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_SINGLE_INVOICE", request, undefined, headers,
+    );
   });
 
   it("sendBulkInvoice posts to BILL_MANAGER_BULK_INVOICE endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { invoices: [] };
     await service.sendBulkInvoice(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_BULK_INVOICE", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_BULK_INVOICE", request, undefined, headers,
+    );
   });
 
   it("reconciliation posts to BILL_MANAGER_RECONCILIATION endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { reconciliationDate: "2024-01-01" };
     await service.reconciliation(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_RECONCILIATION", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_RECONCILIATION", request, undefined, headers,
+    );
   });
 
   it("cancelSingleInvoice posts to BILL_MANAGER_CANCEL_SINGLE endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { invoiceNumber: "INV-1" };
     await service.cancelSingleInvoice(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_CANCEL_SINGLE", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_CANCEL_SINGLE", request, undefined, headers,
+    );
   });
 
   it("cancelBulkInvoices posts to BILL_MANAGER_CANCEL_BULK endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { invoices: [] };
     await service.cancelBulkInvoices(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_CANCEL_BULK", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_CANCEL_BULK", request, undefined, headers,
+    );
   });
 
   it("changeOptIn posts to BILL_MANAGER_CHANGE_OPTIN endpoint", async () => {
     const client = createFakeClient();
-    const service = new BillManagerService(client);
+    const service = new BillManagerService(client, appKey);
     const request = { appKey: "app-key" };
     await service.changeOptIn(request as never);
-    expect(client.post).toHaveBeenCalledWith("/endpoint/BILL_MANAGER_CHANGE_OPTIN", request);
+    expect(client.post).toHaveBeenCalledWith(
+      "/endpoint/BILL_MANAGER_CHANGE_OPTIN", request, undefined, headers,
+    );
+  });
+
+  it("fails before posting when the appKey is missing", async () => {
+    const client = createFakeClient();
+    const service = new BillManagerService(client);
+    await expect(service.optIn({} as never)).rejects.toThrow(/appKey/);
+    expect(client.post).not.toHaveBeenCalled();
   });
 });
 
@@ -324,6 +380,20 @@ describe("IMSIService", () => {
     const request = { customerNumber: "254708374149" };
     await service.query(request as never);
     expect(client.post).toHaveBeenCalledWith("/endpoint/IMSI", request);
+  });
+});
+
+describe("IMSIV2Service", () => {
+  it("query posts to the distinct IMSI_V2 endpoint", async () => {
+    const client = createFakeClient();
+    const service = new IMSIV2Service(client);
+    const request = { customerNumber: "254708374149" };
+    await service.query(request);
+    expect(client.post).toHaveBeenCalledWith("/endpoint/IMSI_V2", request);
+    expect(client.post).not.toHaveBeenCalledWith(
+      "/endpoint/IMSI",
+      expect.anything(),
+    );
   });
 });
 
@@ -661,12 +731,13 @@ describe("STKPushService", () => {
     expect(client.post).toHaveBeenCalledWith("/endpoint/STK_PUSH", expect.anything());
   });
 
-  it("initiate preserves explicit password and timestamp", async () => {
+  it("initiate preserves valid explicit password and timestamp", async () => {
     const client = createFakeClient();
     const service = new STKPushService(client);
-    await service.initiate(baseRequest({ Password: "explicit-pw", Timestamp: "20240101000000" }));
+    const password = Buffer.from("174379test-passkey20240101000000").toString("base64");
+    await service.initiate(baseRequest({ Password: password, Timestamp: "20240101000000" }));
     const payload = client.post.mock.calls[0][1];
-    expect(payload.Password).toBe("explicit-pw");
+    expect(payload.Password).toBe(password);
     expect(payload.Timestamp).toBe("20240101000000");
   });
 

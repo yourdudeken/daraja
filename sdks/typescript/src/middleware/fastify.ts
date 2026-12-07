@@ -1,14 +1,33 @@
-import type { WebhookManager, WebhookEvent } from "../webhooks/index.js";
+import type {
+  WebhookManager,
+  WebhookEvent,
+  WebhookVerificationContext,
+} from "../webhooks/index.js";
+import { ValidationError, WebhookVerificationError } from "../errors/index.js";
+import { classifyC2BCallback } from "../utils/index.js";
+import { createHealthCheck } from "../utils/health.js";
 import type { MpesaApiClient } from "../client/client.js";
-import { VERSION } from "../environment.js";
 
 export interface FastifyMpesaWebhookOptions {
   webhookManager: WebhookManager;
   path?: string;
   verifySignature?: boolean;
   secret?: string;
+  header?: string;
+  algorithm?: string;
   mpesaClient?: MpesaApiClient;
   healthPath?: string;
+}
+
+function readHeader(headers: unknown, name?: string): string | undefined {
+  if (!name || !headers || typeof headers !== "object") return undefined;
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== target) continue;
+    if (Array.isArray(value)) return value[0] === undefined ? undefined : String(value[0]);
+    return value === undefined || value === null ? undefined : String(value);
+  }
+  return undefined;
 }
 
 export function createFastifyPlugin(
@@ -16,64 +35,41 @@ export function createFastifyPlugin(
 ): (fastify: any) => Promise<void> {
   const healthPath = options.healthPath ?? "/mpesa/health";
 
-  // Verification is on when requested explicitly, when the manager is
-  // verification-enabled, when the manager holds a secret, or when a secret is
-  // supplied. It is NEVER silently skipped: requesting it without an effective
-  // secret fails at construction. A configured manager is honoured so a secret
-  // that only lives on the manager can never be bypassed by default options.
-  const managerConfigured =
-    options.webhookManager.isVerificationEnabled || options.webhookManager.hasSecret;
+  // Verification is an internal SDK policy and remains enabled by default.
+  // An explicit opt-out is the only way to bypass this boundary.
   const verify =
-    options.verifySignature ?? (managerConfigured || options.secret !== undefined);
-  const hasEffectiveSecret = options.secret !== undefined || options.webhookManager.hasSecret;
-  if (verify && !hasEffectiveSecret) {
-    throw new Error(
-      "createFastifyPlugin: signature verification requires a secret; refusing to start with verification silently disabled. Pass verifySignature: false to explicitly disable it.",
-    );
-  }
+    options.verifySignature ?? options.webhookManager.isVerificationEnabled ?? true;
 
   return async (fastify: any) => {
     const path = options.path ?? "/mpesa/webhook";
 
     if (options.mpesaClient) {
       fastify.get(healthPath, async (_request: any, reply: any) => {
-        let tokenOk = false;
-        try {
-          await options.mpesaClient!.getAccessToken();
-          tokenOk = true;
-        } catch {
-          tokenOk = false;
-        }
-        const status = tokenOk ? "healthy" : "degraded";
-        const statusCode = tokenOk ? 200 : 503;
-        return reply.status(statusCode).send({
-          status,
-          version: VERSION,
-          timestamp: new Date().toISOString(),
-          uptime: `${Math.floor(process.uptime())}s`,
-          nodeVersion: process.version,
-          tokenOk,
-        });
+        const health = await createHealthCheck(options.mpesaClient!);
+        return reply.status(health.tokenOk ? 200 : 503).send(health);
       });
     }
 
     fastify.post(path, async (request: any, reply: any) => {
       const body = request.body;
 
+      let context: WebhookVerificationContext | undefined;
       if (verify) {
-        const signature = request.headers["x-mpesa-signature"] as string | undefined;
-        if (!signature) {
-          return reply.status(401).send({ error: "Missing signature" });
-        }
-        // Fail closed: verify over the raw bytes only.
-        const rawBody = typeof request.rawBody === "string" ? request.rawBody : undefined;
-        if (!rawBody) {
-          return reply
-            .status(401)
-            .send({ error: "Raw request body unavailable for signature verification" });
-        }
-        if (!options.webhookManager.verifyRawBody(rawBody, signature, options.secret)) {
-          return reply.status(401).send({ error: "Invalid signature" });
+        // Fail closed over raw bytes only; never re-serialize the parsed body.
+        context = {
+          rawBody: typeof request.rawBody === "string" ? request.rawBody : "",
+          checkValue: readHeader(request.headers, options.header ?? options.webhookManager.checkValueHeader) ?? "",
+          secret: options.secret,
+          header: options.header,
+          algorithm: options.algorithm,
+        };
+        try {
+          options.webhookManager.verifyWebhookRequest(context);
+        } catch (error) {
+          if (error instanceof WebhookVerificationError) {
+            return reply.status(401).send({ error: "Webhook authenticity verification failed" });
+          }
+          throw error;
         }
       }
 
@@ -107,16 +103,23 @@ export function createFastifyPlugin(
           event = { type: "b2c:result", payload: body };
         }
       } else if (body?.TransactionType) {
-        if (body.TransID) {
-          event = { type: "c2b:confirmation", payload: body };
-        } else {
-          event = { type: "c2b:validation", payload: body };
+        try {
+          // Classify by typed shape, not `TransID` presence: validation
+          // callbacks also carry a `TransID` (FR-08, AC-12).
+          event = { type: classifyC2BCallback(body), payload: body };
+        } catch (error) {
+          if (error instanceof ValidationError) {
+            return reply.status(400).send({ error: "Ambiguous C2B callback payload" });
+          }
+          throw error;
         }
       } else {
         return reply.status(400).send({ error: "Unknown webhook event type" });
       }
 
-      await options.webhookManager.handleEvent(event);
+      // Verification (or an explicit opt-out) already happened at this
+      // ingress point; dispatch only through the admitted-event path.
+      await options.webhookManager.dispatchVerifiedEvent(event);
       return reply.status(200).send({ received: true });
     });
   };

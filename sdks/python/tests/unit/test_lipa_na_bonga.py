@@ -1,8 +1,9 @@
 import respx
 
 from daraja import Mpesa
+from daraja.environment import SANDBOX_BASE_URL
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 
 
 def _client() -> Mpesa:
@@ -26,7 +27,9 @@ def _mock_auth(router: respx.Router, token: str = "test-token-12345") -> None:
 def test_lipa_na_bonga_calculate_posts_lowercase_points() -> None:
     router = respx
     _mock_auth(router, "lnb-calc-token")
-    router.post(f"{BASE_URL}/v1/lipa/na/bonga/calculate-points").respond(
+    router.post(
+        f"{BASE_URL}/lipa/na/bonga/v2/api/v2/calculator/amount"
+    ).respond(
         200,
         json={
             "header": {
@@ -56,7 +59,9 @@ def test_lipa_na_bonga_calculate_posts_lowercase_points() -> None:
 def test_lipa_na_bonga_redeem_posts_documented_payload() -> None:
     router = respx
     _mock_auth(router, "lnb-redeem-token")
-    router.post(f"{BASE_URL}/v1/lipa/na/bonga/redeem-paybill").respond(
+    router.post(
+        f"{BASE_URL}/lipa/na/bonga/v2/api/v1/merchant-redemptions/initiate"
+    ).respond(
         200,
         json={
             "header": {

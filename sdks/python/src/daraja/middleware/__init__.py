@@ -1,9 +1,11 @@
 import json
 from typing import TYPE_CHECKING, Any
 
+from daraja.exceptions import ValidationError, WebhookVerificationError
 from daraja.middleware.django import create_django_health_view, create_django_view
 from daraja.middleware.flask import create_flask_blueprint
-from daraja.webhooks import WebhookManager
+from daraja.models import classify_c2b_payload
+from daraja.webhooks import WebhookManager, WebhookVerificationContext
 
 if TYPE_CHECKING:
     from fastapi import APIRouter
@@ -23,6 +25,8 @@ def create_fastapi_router(
     secret: str | None = None,
     mpesa_client: "Mpesa | None" = None,
     verify_signature: bool | None = None,
+    header: str | None = None,
+    algorithm: str | None = None,
 ) -> "APIRouter":
     try:
         from fastapi import APIRouter, HTTPException, Request
@@ -30,18 +34,9 @@ def create_fastapi_router(
     except ImportError:
         raise ImportError("fastapi is required. Install with: pip install daraja-sdk-py[fastapi]")
 
-    from daraja import __version__
-
-    # Secure by default: verification is on unless explicitly disabled. The
-    # secret may come from the manager, so a fully-configured manager is never
-    # silently bypassed.
+    # Verification is an internal SDK policy and remains enabled by default.
+    # An explicit opt-out is the only way to bypass this boundary.
     verify = True if verify_signature is None else verify_signature
-    if verify and not (secret or webhook_manager.has_secret):
-        raise ValueError(
-            "verify_signature requires a secret; refusing to start with signature "
-            "verification silently disabled. Pass verify_signature=False to "
-            "explicitly disable verification."
-        )
 
     router = APIRouter()
 
@@ -49,25 +44,25 @@ def create_fastapi_router(
         @router.get("/mpesa/health")
         async def health() -> Any:
             import inspect
-            import time
+
             # Await the token probe when the client is async (AsyncMpesa);
             # a sync Mpesa returns a bool directly.
             probe = mpesa_client.check_token()
-            token_ok = bool(await probe) if inspect.isawaitable(probe) else bool(probe)
-            status = "healthy" if token_ok else "degraded"
+            token_valid = bool(await probe) if inspect.isawaitable(probe) else bool(probe)
+            from daraja.health import build_health_payload
+
             return JSONResponse(
-                content={
-                    "status": status,
-                    "version": __version__,
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "tokenOk": token_ok,
-                },
-                status_code=200 if token_ok else 503,
+                content=build_health_payload(token_valid, mpesa_client.environment),
+                status_code=200 if token_valid else 503,
             )
 
     @router.post("/mpesa/webhook")
     async def handle_webhook(request: Request) -> dict[str, Any]:
-        raw_body = await request.body()
+        raw_body_bytes = await request.body()
+        try:
+            raw_body = raw_body_bytes.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from error
         try:
             body = json.loads(raw_body) if raw_body else None
         except ValueError:
@@ -76,19 +71,24 @@ def create_fastapi_router(
             raise HTTPException(status_code=400, detail="Invalid JSON body")
 
         if verify:
-            signature = request.headers.get("x-mpesa-signature", "")
-            if not signature:
-                raise HTTPException(status_code=401, detail="Missing signature")
-            # Fail closed: verify over the raw bytes; an empty/absent body is
-            # rejected rather than re-serialized.
-            if not webhook_manager.verify_raw_body(
-                raw_body.decode("utf-8"), signature, secret
-            ):
-                raise HTTPException(status_code=401, detail="Invalid signature")
+            check_header = header or webhook_manager.check_value_header or ""
+            context = WebhookVerificationContext(
+                raw_body=raw_body,
+                check_value=request.headers.get(check_header, ""),
+                secret=secret,
+                header=header,
+                algorithm=algorithm,
+            )
+            try:
+                webhook_manager.verify_authenticity(context)
+            except WebhookVerificationError as error:
+                raise HTTPException(
+                    status_code=401, detail="Webhook authenticity verification failed"
+                ) from error
 
         if body.get("Body", {}).get("stkCallback"):
             result = webhook_manager.parse_stk_callback(body)
-            webhook_manager.emit("stk:callback", result)
+            webhook_manager.dispatch_verified_event("stk:callback", result)
         elif body.get("Result", {}).get("ResultParameters", {}).get("ResultParameter"):
             params = body["Result"]["ResultParameters"]["ResultParameter"]
             has_balance = any(p.get("Key") == "AccountBalance" for p in params)
@@ -96,24 +96,29 @@ def create_fastapi_router(
             keys = {p.get("Key") for p in params}
 
             if has_balance:
-                webhook_manager.emit("account:balance", body)
+                webhook_manager.dispatch_verified_event("account:balance", body)
             elif has_status:
-                webhook_manager.emit("transaction:status", body)
+                webhook_manager.dispatch_verified_event("transaction:status", body)
             elif (
                 "B2BRecipientPartyPublicName" in keys
                 or "B2BSenderPartyPublicName" in keys
                 or "DebitPartyAffectedAccountBalance" in keys
             ):
-                webhook_manager.emit("b2b:result", body)
+                webhook_manager.dispatch_verified_event("b2b:result", body)
             elif "OriginalTransactionID" in keys:
-                webhook_manager.emit("reversal:result", body)
+                webhook_manager.dispatch_verified_event("reversal:result", body)
             else:
-                webhook_manager.emit("b2c:result", body)
+                webhook_manager.dispatch_verified_event("b2c:result", body)
         elif body.get("TransactionType"):
-            if body.get("TransID"):
-                webhook_manager.emit("c2b:confirmation", body)
-            else:
-                webhook_manager.emit("c2b:validation", body)
+            # Classify by typed shape, not `TransID` presence: validation
+            # callbacks also carry a `TransID` (FR-08, AC-12).
+            try:
+                kind = classify_c2b_payload(body)
+            except ValidationError as exc:
+                raise HTTPException(
+                    status_code=400, detail="Ambiguous C2B callback payload"
+                ) from exc
+            webhook_manager.dispatch_verified_event(kind, body)
         else:
             raise HTTPException(status_code=400, detail="Unknown webhook event type")
 

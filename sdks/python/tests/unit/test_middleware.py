@@ -4,18 +4,29 @@ import hashlib
 import hmac
 import json
 
+import pytest
+
+from daraja.exceptions import ValidationError
 from daraja.middleware import create_fastapi_router
 from daraja.middleware.django import create_django_health_view, create_django_view
 from daraja.middleware.flask import create_flask_blueprint
+from daraja.models import classify_c2b_payload
 from daraja.webhooks import WebhookManager
+
+CHECK_HEADER = "x-internal-callback-check"
+ALGORITHM = "hmac-sha256"
+SECRET = "secret"
 
 
 class RecordingManager(WebhookManager):
     def __init__(self):
-        super().__init__()
+        super().__init__(verify_signature=False)
         self.emitted = []
 
-    def emit(self, event_type, payload):
+    def emit(self, event_type, payload, context=None):
+        self.emitted.append((event_type, payload))
+
+    def dispatch_verified_event(self, event_type, payload):
         self.emitted.append((event_type, payload))
 
 
@@ -146,20 +157,37 @@ def _c2b_confirmation_body():
         "OrgAccountBalance": "100.00",
         "MSISDN": "254708374149",
         "FirstName": "John",
+        "LastName": "Doe",
     }
 
 
 def _c2b_validation_body():
+    # Both C2B callbacks carry a TransID; the blank OrgAccountBalance is the
+    # validation-shape discriminator (FR-08, AC-12).
     return {
         "TransactionType": "Pay Bill",
+        "TransID": "RKTQDMWYCK",
         "TransTime": "20191122063845",
         "TransAmount": "10.00",
         "BusinessShortCode": "600988",
         "BillRefNumber": "INV001",
-        "OrgAccountBalance": "100.00",
+        "OrgAccountBalance": "",
         "MSISDN": "254708374149",
         "FirstName": "John",
+        "LastName": "Doe",
     }
+
+
+def test_classify_c2b_payload_by_shape():
+    assert classify_c2b_payload(_c2b_validation_body()) == "c2b:validation"
+    assert classify_c2b_payload(_c2b_confirmation_body()) == "c2b:confirmation"
+
+
+def test_classify_c2b_payload_rejects_ambiguous_shape():
+    body = _c2b_confirmation_body()
+    del body["TransID"]
+    with pytest.raises(ValidationError, match="Ambiguous"):
+        classify_c2b_payload(body)
 
 
 def test_fastapi_routes_b2b_result():
@@ -190,6 +218,36 @@ def test_fastapi_keeps_routing_b2c_result():
     assert resp.status_code == 200
     assert manager.emitted, "expected an event to be emitted"
     assert manager.emitted[0][0] == "b2c:result"
+
+
+def test_fastapi_routes_c2b_validation_with_transid():
+    manager = RecordingManager()
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(create_fastapi_router(manager, verify_signature=False))
+    client = TestClient(app)
+
+    resp = client.post("/mpesa/webhook", json=_c2b_validation_body())
+    assert resp.status_code == 200
+    assert manager.emitted[0][0] == "c2b:validation"
+
+
+def test_fastapi_rejects_ambiguous_c2b_payload():
+    manager = RecordingManager()
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(create_fastapi_router(manager, verify_signature=False))
+    client = TestClient(app)
+
+    body = _c2b_confirmation_body()
+    del body["TransID"]
+    resp = client.post("/mpesa/webhook", json=body)
+    assert resp.status_code == 400
+    assert manager.emitted == []
 
 
 def test_flask_routes_b2b_result():
@@ -395,7 +453,7 @@ class TestDjangoMiddleware:
     def test_missing_signature_returns_401(self):
         self._configure_django()
         manager = RecordingManager()
-        view = create_django_view(manager, secret="secret")
+        view = create_django_view(manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM)
 
         class FakeRequest:
             method = "POST"
@@ -410,14 +468,14 @@ class TestDjangoMiddleware:
     def test_invalid_signature_returns_401(self):
         self._configure_django()
         manager = RecordingManager()
-        view = create_django_view(manager, secret="secret")
+        view = create_django_view(manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM)
 
         class FakeRequest:
             method = "POST"
             body = json.dumps(_stk_body()).encode()
 
             def __init__(self):
-                self.headers = {"x-mpesa-signature": "wrong"}
+                self.headers = {CHECK_HEADER: "wrong"}
 
         resp = view(FakeRequest())
         assert resp.status_code == 401
@@ -425,7 +483,7 @@ class TestDjangoMiddleware:
     def test_valid_signature_passes(self):
         self._configure_django()
         manager = RecordingManager()
-        view = create_django_view(manager, secret="secret")
+        view = create_django_view(manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM)
         payload = _stk_body()
         signature = _sign(payload, "secret")
 
@@ -434,7 +492,7 @@ class TestDjangoMiddleware:
             body = json.dumps(payload).encode()
 
             def __init__(self):
-                self.headers = {"x-mpesa-signature": signature}
+                self.headers = {CHECK_HEADER: signature}
 
         resp = view(FakeRequest())
         assert resp.status_code == 200
@@ -444,6 +502,8 @@ class TestDjangoMiddleware:
         self._configure_django()
 
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self):
                 return True
 
@@ -454,12 +514,20 @@ class TestDjangoMiddleware:
 
         resp = view(FakeRequest())
         assert resp.status_code == 200
-        assert json.loads(resp.content)["status"] == "healthy"
+        body = json.loads(resp.content)
+        assert body["status"] == "healthy"
+        assert body["tokenOk"] is True
+        assert body["environment"] == "sandbox"
+        assert body["runtime"]["name"] == "python"
+        assert "checkedAt" in body
+        assert set(body) == {"status", "tokenOk", "environment", "runtime", "checkedAt"}
 
     def test_health_view_degraded(self):
         self._configure_django()
 
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self):
                 return False
 
@@ -513,7 +581,11 @@ class TestFlaskMiddleware:
 
         manager = RecordingManager()
         app = Flask(__name__)
-        app.register_blueprint(create_flask_blueprint(manager, secret="secret"))
+        app.register_blueprint(
+            create_flask_blueprint(
+                manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM
+            )
+        )
 
         with app.test_client() as client:
             resp = client.post("/mpesa/webhook", json=_stk_body())
@@ -524,7 +596,11 @@ class TestFlaskMiddleware:
 
         manager = RecordingManager()
         app = Flask(__name__)
-        app.register_blueprint(create_flask_blueprint(manager, secret="secret"))
+        app.register_blueprint(
+            create_flask_blueprint(
+                manager, secret=SECRET, header=CHECK_HEADER, algorithm=ALGORITHM
+            )
+        )
         body = _stk_body()
         signature = _sign(body, "secret")
 
@@ -533,7 +609,7 @@ class TestFlaskMiddleware:
                 "/mpesa/webhook",
                 data=json.dumps(body),
                 content_type="application/json",
-                headers={"x-mpesa-signature": signature},
+                headers={CHECK_HEADER: signature},
             )
         assert resp.status_code == 200
         assert manager.emitted[0][0] == "stk:callback"
@@ -542,6 +618,8 @@ class TestFlaskMiddleware:
         from flask import Flask
 
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self):
                 return True
 
@@ -554,12 +632,20 @@ class TestFlaskMiddleware:
         with app.test_client() as client:
             resp = client.get("/mpesa/health")
         assert resp.status_code == 200
-        assert resp.get_json()["status"] == "healthy"
+        body = resp.get_json()
+        assert body["status"] == "healthy"
+        assert body["tokenOk"] is True
+        assert body["environment"] == "sandbox"
+        assert body["runtime"]["name"] == "python"
+        assert "checkedAt" in body
+        assert set(body) == {"status", "tokenOk", "environment", "runtime", "checkedAt"}
 
     def test_health_route_degraded(self):
         from flask import Flask
 
         class FakeClient:
+            environment = "sandbox"
+
             def check_token(self):
                 return False
 

@@ -15,9 +15,10 @@ import respx
 from httpx import Response
 
 from daraja import AsyncMpesa, Mpesa
+from daraja.environment import SANDBOX_BASE_URL
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
-STK_URL = f"{BASE_URL}/mpesa/stkpush/v1/processrequest"
+BASE_URL = SANDBOX_BASE_URL
+QUERY_URL = f"{BASE_URL}/mpesa/stkpushquery/v1/query"
 TOKEN_URL = f"{BASE_URL}/oauth/v1/generate"
 TOKEN_PARAMS = {"grant_type": "client_credentials"}
 
@@ -62,7 +63,7 @@ def test_sync_retry_uses_configured_backoff_and_jitter() -> None:
             return Response(500, json={"errorMessage": "boom"})
         return Response(200, json=STK_OK)
 
-    respx.route(method="POST", url=STK_URL).mock(side_effect=handler)
+    respx.route(method="GET", url=QUERY_URL).mock(side_effect=handler)
 
     client = Mpesa(_cfg())
     client._config.retry_config.max_retries = 4
@@ -71,7 +72,7 @@ def test_sync_retry_uses_configured_backoff_and_jitter() -> None:
 
     slept: list[float] = []
     with patch("time.sleep", side_effect=lambda d: slept.append(d)):
-        result = client._request("POST", STK_URL, {"Amount": 100})
+        result = client._request("GET", QUERY_URL)
 
     assert result["ResponseCode"] == "0"
     assert len(slept) == 3
@@ -93,7 +94,7 @@ def test_sync_retry_respects_max_delay_cap() -> None:
             return Response(503)
         return Response(200, json=STK_OK)
 
-    respx.route(method="POST", url=STK_URL).mock(side_effect=handler)
+    respx.route(method="GET", url=QUERY_URL).mock(side_effect=handler)
 
     client = Mpesa(_cfg())
     client._config.retry_config.max_retries = 3
@@ -102,7 +103,7 @@ def test_sync_retry_respects_max_delay_cap() -> None:
 
     slept: list[float] = []
     with patch("time.sleep", side_effect=lambda d: slept.append(d)):
-        client._request("POST", STK_URL, {"Amount": 100})
+        client._request("GET", QUERY_URL)
 
     assert len(slept) == 2
     assert all(d <= 6.0 for d in slept)
@@ -140,7 +141,7 @@ async def test_async_retry_uses_configured_backoff_and_jitter(
 
     monkeypatch.setattr("asyncio.sleep", fake_sleep)
 
-    result = await client._request("POST", STK_URL, {"Amount": 100})
+    result = await client._request("GET", QUERY_URL)
 
     assert result["ResponseCode"] == "0"
     assert len(slept) == 3

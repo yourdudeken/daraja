@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from daraja.utils.redaction import redact, scrub_secrets
+from daraja.utils.redaction import redact, scrub_output, scrub_secrets
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "redaction_cases.json"
 
@@ -72,3 +72,14 @@ def test_structured_logger_redacts_metadata_and_message() -> None:
     assert "topsecret" not in output
     assert "token=[REDACTED]" in output
     assert '"[REDACTED]"' in output
+
+
+def test_scrub_output_only_scrubs_strings_without_removing_business_fields() -> None:
+    payload = {
+        "workingAccount": "Working Account|KES|1000|900|50|75",
+        "remarks": "callback 254712345678 token=abc123",
+    }
+    cleaned = scrub_output(payload)
+    assert cleaned["workingAccount"] == payload["workingAccount"]
+    assert "254712345678" not in cleaned["remarks"]
+    assert "abc123" not in cleaned["remarks"]

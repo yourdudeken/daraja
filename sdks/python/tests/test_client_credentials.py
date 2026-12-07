@@ -102,6 +102,7 @@ class TestServiceAutoInject:
                 "consumer_secret": "s",
                 "security_credential": "sc",
                 "initiator_name": "init",
+                "passkey": "test-passkey",
             }
         )
         with patch.object(client, "_post", return_value=_STK_POST_RESPONSE) as mock_post:
@@ -135,6 +136,7 @@ class TestServiceAutoInject:
         with patch.object(client, "_post", return_value=_BIZ_RESPONSE) as mock_post:
             client.b2c(
                 {
+                    "OriginatorConversationID": "600997_Test_32et3241ed8yu",
                     "CommandID": "BusinessPayment",
                     "Amount": 100,
                     "PartyA": 600998,
@@ -163,6 +165,7 @@ class TestServiceAutoInject:
         with patch.object(client, "_post", return_value=_BIZ_RESPONSE) as mock_post:
             client.b2c(
                 {
+                    "OriginatorConversationID": "600997_Test_32et3241ed8yu",
                     "InitiatorName": "override_initiator",
                     "SecurityCredential": "override_sc",
                     "CommandID": "BusinessPayment",
@@ -219,6 +222,7 @@ class TestServiceAutoInject:
             client.transaction_status(
                 {
                     "CommandID": "TransactionStatusQuery",
+                    "TransactionID": "T1",
                     "PartyA": 600998,
                     "IdentifierType": 1,
                     "Remarks": "test",

@@ -4,20 +4,23 @@ import logging
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from weakref import WeakValueDictionary
 
 import httpx
 
 from daraja.client.async_client import AsyncMpesa as AsyncMpesa
-from daraja.environment import ENDPOINTS, get_full_url
+from daraja.environment import ENDPOINTS, get_base_url, get_full_url
 from daraja.exceptions import (
     APIConnectionError,
     AuthenticationError,
     MpesaAPIError,
     RateLimitError,
     TimeoutError,
+    ValidationError,
 )
 from daraja.models import (
     AccessTokenResponse,
@@ -46,6 +49,8 @@ from daraja.models import (
     DynamicQRResponse,
     IMSIRequest,
     IMSIResponse,
+    IMSIV2Request,
+    IMSIV2Response,
     IoTSIMRequest,
     IoTSIMResponse,
     LipaNaBongaCalculateRequest,
@@ -82,14 +87,16 @@ from daraja.models import (
     TransactionStatusRequest,
     TransactionStatusResponse,
     _get_logger,
+    parse_typed,
+    to_wire_dict,
 )
+from daraja.services import bill_manager_headers, validate_b2c_request
 from daraja.utils import (
     calculate_backoff,
     create_tracer,
-    generate_password,
     generate_security_credential,
-    generate_timestamp,
     get_cert_path,
+    resolve_stk_auth_values,
     scrub_secrets,
     with_span,
 )
@@ -126,6 +133,7 @@ from daraja.utils.token_cache import (
     read_shared_entry,
 )
 from daraja.utils.tracing import Tracer as Tracer
+from daraja.webhooks import WebhookManager
 
 if TYPE_CHECKING:
     from daraja.services import (
@@ -141,6 +149,7 @@ if TYPE_CHECKING:
         C2BService,
         DynamicQRService,
         IMSIService,
+        IMSIV2Service,
         IoTSIMService,
         LipaNaBongaService,
         MobileCenterService,
@@ -162,6 +171,93 @@ _LOGGER = logging.getLogger("mpesa")
 
 def _generate_request_id() -> str:
     return f"mpesa-{uuid.uuid4().hex[:16]}"
+
+
+class _RetryableResponseError(Exception):
+    """Internal signal for a transient HTTP outcome that may be replayed."""
+
+    def __init__(
+        self,
+        status_code: int,
+        response: httpx.Response,
+        retry_after: int | None = None,
+    ) -> None:
+        super().__init__(f"Retryable response status {status_code}")
+        self.status_code = status_code
+        self.response = response
+        self.retry_after = retry_after
+
+
+_APPROVED_RETRY_OPERATION = "B2C"
+_RETRY_ORIGINATOR_FIELD = "OriginatorConversationID"
+_B2C_PATH = ENDPOINTS["B2C"]
+_DEFAULT_RETRY_AFTER_SECONDS = 60
+
+
+def _is_b2c_url(url: str, config: MpesaConfig) -> bool:
+    """Match the approved B2C endpoint by parsed origin + path, never a suffix."""
+    parsed = urlsplit(url)
+    if parsed.path != _B2C_PATH:
+        return False
+    if not parsed.netloc:
+        return True
+    expected = urlsplit(get_base_url(config.environment))
+    return parsed.scheme == expected.scheme and parsed.netloc == expected.netloc
+
+
+def _parse_retry_after_seconds(value: str | None) -> int | None:
+    """Parse a valid Retry-After value; None means absent/malformed."""
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        seconds = int(raw)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(raw)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+            seconds = int((when - datetime.now(UTC)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return max(0, seconds)
+
+
+def _effective_max_retries(
+    config: MpesaConfig,
+    method: str,
+    url: str,
+    operation_name: str | None,
+    json_data: dict[str, Any] | list[Any] | None,
+) -> int:
+    """Resolve the attempt budget for one logical call.
+
+    Only POST needs a safety gate. Read methods keep their configured retries;
+    a money-moving POST has one attempt unless B2C is explicitly opted in and
+    the caller-supplied merchant originator is present.
+    """
+    configured = max(0, config.retry_config.max_retries)
+    if method.upper() != "POST":
+        return configured
+    if not config.retry_money_moving_posts:
+        return 0
+    # The operation label is supplied by the typed service layer; the endpoint
+    # is the authority. A mislabeled non-B2C POST stays single-attempt.
+    if not _is_b2c_url(url, config):
+        return 0
+    if operation_name not in config.retry_allowlist.operations:
+        return 0
+    if operation_name != _APPROVED_RETRY_OPERATION:
+        return 0
+
+    body = json_data if isinstance(json_data, dict) else None
+    originator = body.get(_RETRY_ORIGINATOR_FIELD) if body is not None else None
+    if not isinstance(originator, str) or not originator.strip():
+        raise ValidationError(
+            "B2C retry opt-in requires a merchant-generated "
+            f"{_RETRY_ORIGINATOR_FIELD}."
+        )
+    return configured
 
 
 class _TokenManager:
@@ -265,6 +361,12 @@ class Mpesa:
 
         self._config = config
         self._logger = _get_logger(config.logger)
+        self._webhooks = WebhookManager(
+            secret=config.webhook_secret,
+            header=config.webhook_header,
+            algorithm=config.webhook_algorithm,
+            verify_signature=config.verify_webhook_signature,
+        )
         self._tracer = config.tracer if config.tracer is not None else create_tracer(self._logger)
         self._idempotency_store: IdempotencyStore | None = (
             config.idempotency_store
@@ -347,6 +449,7 @@ class Mpesa:
         url: str,
         json_data: dict[str, Any] | list[Any] | None = None,
         operation_name: str | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         request_id = _generate_request_id()
 
@@ -359,7 +462,9 @@ class Mpesa:
             # on the next call.
             or operation_name in READ_STYLE_OPERATIONS
         ):
-            return self._send(method, url, json_data, operation_name, request_id, None)
+            return self._send(
+                method, url, json_data, operation_name, request_id, None, extra_headers
+            )
 
         # The key ignores the fields generated for every call (Timestamp,
         # Password) — otherwise no two calls would ever share a key — and is
@@ -385,7 +490,15 @@ class Mpesa:
                     extra={"key": idempotency_key, "url": url},
                 )
                 return cached
-            return self._send(method, url, json_data, operation_name, request_id, idempotency_key)
+            return self._send(
+                method,
+                url,
+                json_data,
+                operation_name,
+                request_id,
+                idempotency_key,
+                extra_headers,
+            )
 
     def _idempotency_lock(self, key: str) -> threading.Lock:
         """The lock that serialises submissions sharing one idempotency key.
@@ -409,139 +522,119 @@ class Mpesa:
         operation_name: str | None,
         request_id: str,
         idempotency_key: str | None,
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         idempotency_store = self._idempotency_store
+        max_retries = _effective_max_retries(
+            self._config, method, url, operation_name, json_data
+        )
 
         self._rate_limiter.acquire(url)
 
-        def do_request() -> dict[str, Any]:
+        attempt_duration_ms = 0.0
 
-            last_error: Exception | None = None
-            for attempt in range(self._config.retry_config.max_retries + 1):
-                try:
-                    if attempt > 0:
-                        self._logger.warning(
-                            "Retrying request",
-                            extra={"attempt": attempt, "url": url, "request_id": request_id},
-                        )
+        def attempt_once() -> dict[str, Any]:
+            nonlocal attempt_duration_ms
+            token = self._token_manager.get_token()
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "X-Request-ID": request_id,
+            }
+            # Per-operation headers (e.g. Bill Manager `appKey`) are merged after
+            # the transport headers so they cannot override auth/correlation.
+            if extra_headers:
+                headers.update(extra_headers)
+            # `idempotency_key` is only a local de-duplication key. No header is
+            # emitted: the provider contract has no such header.
+            request_started = time.perf_counter()
+            try:
+                response = self._client.request(
+                    method=method,
+                    url=url,
+                    json=json_data,
+                    headers=headers,
+                )
+            finally:
+                # Real measured elapsed time for the diagnostic shape
+                # (spec 5.6): a failed attempt still reports its true duration.
+                attempt_duration_ms = (time.perf_counter() - request_started) * 1000.0
 
-                    token = self._token_manager.get_token()
-                    headers = {
-                        "Authorization": f"Bearer {token}",
-                        "X-Request-ID": request_id,
-                    }
-                    if idempotency_key:
-                        headers["X-Idempotency-Key"] = idempotency_key
-                    response = self._client.request(
-                        method=method,
-                        url=url,
-                        json=json_data,
-                        headers=headers,
-                    )
+            if response.status_code == 401:
+                self._token_manager.invalidate()
+                raise AuthenticationError(
+                    "Authentication failed.",
+                    status_code=401,
+                    request_id=request_id,
+                    raw_response=response.text,
+                    operation=operation_name,
+                    environment=self._config.environment,
+                    duration_ms=attempt_duration_ms,
+                )
 
-                    if (
-                        response.status_code in RETRYABLE_STATUS_CODES
-                        and attempt < self._config.retry_config.max_retries
-                    ):
-                        delay = calculate_backoff(
-                            attempt,
-                            self._config.retry_config.base_delay_ms,
-                            self._config.retry_config.max_delay_ms,
-                        )
-                        self._logger.warning(
-                            "Retryable status code, backing off",
-                            extra={
-                                "status": response.status_code,
-                                "delay": delay,
-                                "attempt": attempt,
-                                "request_id": request_id,
-                            },
-                        )
-                        time.sleep(delay)
-                        continue
+            if response.status_code == 429:
+                retry_after = _parse_retry_after_seconds(response.headers.get("Retry-After"))
+                raise _RetryableResponseError(429, response, retry_after)
 
-                    if response.status_code == 401:
-                        self._token_manager.invalidate()
-                        raise AuthenticationError(
-                            "Authentication failed.",
-                            status_code=401,
-                            request_id=request_id,
-                            raw_response=response.text,
-                        )
+            if response.status_code in RETRYABLE_STATUS_CODES:
+                raise _RetryableResponseError(response.status_code, response)
 
-                    if response.status_code == 429:
-                        retry_after = int(response.headers.get("Retry-After", "60"))
-                        raise RateLimitError(
-                            "Rate limit exceeded.",
-                            status_code=429,
-                            retry_after=retry_after,
-                            request_id=request_id,
-                            raw_response=response.text,
-                        )
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                self._logger.error(
+                    "API error response",
+                    extra={
+                        "status": exc.response.status_code,
+                        "request_id": request_id,
+                    },
+                )
+                raise MpesaAPIError(
+                    str(exc),
+                    status_code=exc.response.status_code,
+                    request_id=request_id,
+                    raw_response=exc.response.text,
+                    operation=operation_name,
+                    environment=self._config.environment,
+                    duration_ms=attempt_duration_ms,
+                ) from exc
 
-                    response.raise_for_status()
-                    json_result = cast(dict[str, Any], response.json())
-                    if idempotency_key and idempotency_store is not None:
-                        idempotency_store.set(idempotency_key, json_result, 86400_000)
-                    self._logger.debug(
-                        "Request successful",
-                        extra={
-                            "method": method,
-                            "url": url,
-                            "status": response.status_code,
-                            "request_id": request_id,
-                        },
-                    )
-                    return json_result
-
-                except httpx.TimeoutException as e:
-                    last_error = TimeoutError("Request timed out.", cause=e, request_id=request_id)
-                    if attempt < self._config.retry_config.max_retries:
-                        delay = calculate_backoff(
-                            attempt,
-                            self._config.retry_config.base_delay_ms,
-                            self._config.retry_config.max_delay_ms,
-                        )
-                        time.sleep(delay)
-                        continue
-                    raise last_error
-
-                except httpx.ConnectError as e:
-                    last_error = APIConnectionError(
-                        "Connection failed.", cause=e, request_id=request_id
-                    )
-                    if attempt < self._config.retry_config.max_retries:
-                        delay = calculate_backoff(
-                            attempt,
-                            self._config.retry_config.base_delay_ms,
-                            self._config.retry_config.max_delay_ms,
-                        )
-                        time.sleep(delay)
-                        continue
-                    raise last_error
-
-                except (AuthenticationError, RateLimitError):
-                    raise
-
-                except httpx.HTTPStatusError as e:
-                    self._logger.error(
-                        "API error response",
-                        extra={
-                            "status": e.response.status_code,
-                            "body": e.response.text,
-                            "request_id": request_id,
-                        },
-                    )
-                    raise MpesaAPIError(
-                        str(e),
-                        status_code=e.response.status_code,
-                        request_id=request_id,
-                        raw_response=e.response.text,
-                    )
-
-            if last_error:
-                raise last_error
-            raise MpesaAPIError("Request failed after retries.", request_id=request_id)
+            try:
+                parsed = response.json()
+            except ValueError as exc:
+                # The response body is intentionally not attached: a parse
+                # failure must not echo raw bytes into the error (FR-14,
+                # AC-18, AC-19).
+                raise MpesaAPIError(
+                    "Malformed JSON response from M-Pesa API.",
+                    status_code=response.status_code,
+                    request_id=request_id,
+                    cause=exc,
+                    operation=operation_name,
+                    environment=self._config.environment,
+                    duration_ms=attempt_duration_ms,
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise MpesaAPIError(
+                    "Unexpected non-object JSON response from M-Pesa API.",
+                    status_code=response.status_code,
+                    request_id=request_id,
+                    operation=operation_name,
+                    environment=self._config.environment,
+                    duration_ms=attempt_duration_ms,
+                )
+            json_result = cast(dict[str, Any], parsed)
+            if idempotency_key and idempotency_store is not None:
+                idempotency_store.set(idempotency_key, json_result, 86400_000)
+            self._logger.debug(
+                "Request successful",
+                extra={
+                    "method": method,
+                    "url": url,
+                    "status": response.status_code,
+                    "request_id": request_id,
+                },
+            )
+            return json_result
 
         span_name = f"mpesa.http.{method.lower()}"
         with with_span(
@@ -554,16 +647,138 @@ class Mpesa:
                 "rpc.system": "mpesa",
             },
         ) as span:
-            result = self._circuit_breaker.call(do_request)
-            if isinstance(result, dict):
-                rc = result.get("ResponseCode", "")
-                if rc:
-                    span.set_attribute("mpesa.response_code", rc)
-            return result
+            for attempt in range(max_retries + 1):
+                if attempt > 0:
+                    self._logger.warning(
+                        "Retrying request",
+                        extra={
+                            "attempt": attempt,
+                            "max_retries": max_retries,
+                            "url": url,
+                            "request_id": request_id,
+                        },
+                    )
+                    span.set_attribute("mpesa.retry_count", attempt)
 
-    def _post(self, endpoint_key: str, data: dict[str, Any] | list[Any]) -> dict[str, Any]:
+                try:
+                    # One circuit-breaker observation per outbound attempt. A
+                    # retry loop must never be hidden inside a single call.
+                    result = self._circuit_breaker.call(attempt_once)
+                except _RetryableResponseError as exc:
+                    if attempt >= max_retries:
+                        if exc.status_code == 429:
+                            raise RateLimitError(
+                                "Rate limit exceeded.",
+                                status_code=429,
+                                retry_after=(
+                                    exc.retry_after
+                                    if exc.retry_after is not None
+                                    else _DEFAULT_RETRY_AFTER_SECONDS
+                                ),
+                                request_id=request_id,
+                                raw_response=exc.response.text,
+                                operation=operation_name,
+                                environment=self._config.environment,
+                                duration_ms=attempt_duration_ms,
+                            ) from exc
+                        self._logger.error(
+                            "API error response",
+                            extra={
+                                "status": exc.status_code,
+                                "request_id": request_id,
+                            },
+                        )
+                        raise MpesaAPIError(
+                            f"Request failed with status {exc.status_code}.",
+                            status_code=exc.status_code,
+                            request_id=request_id,
+                            raw_response=exc.response.text,
+                            operation=operation_name,
+                            environment=self._config.environment,
+                            duration_ms=attempt_duration_ms,
+                        ) from exc
+
+                    if exc.retry_after is None:
+                        delay = calculate_backoff(
+                            attempt,
+                            self._config.retry_config.base_delay_ms,
+                            self._config.retry_config.max_delay_ms,
+                        )
+                    elif exc.retry_after <= self._config.retry_config.max_delay_ms // 1000:
+                        # Compare before float() so an oversized header cannot
+                        # overflow before the configured cap is applied.
+                        delay = float(exc.retry_after)
+                    else:
+                        delay = self._config.retry_config.max_delay_ms / 1000
+                    self._logger.warning(
+                        "Retryable status code, backing off",
+                        extra={
+                            "status": exc.status_code,
+                            "delay": delay,
+                            "attempt": attempt,
+                            "request_id": request_id,
+                        },
+                    )
+                    time.sleep(delay)
+                    continue
+                except httpx.TimeoutException as exc:
+                    typed_error: Exception = TimeoutError(
+                        "Request timed out.",
+                        cause=exc,
+                        request_id=request_id,
+                        operation=operation_name,
+                        environment=self._config.environment,
+                        duration_ms=attempt_duration_ms,
+                    )
+                except httpx.ConnectError as exc:
+                    typed_error = APIConnectionError(
+                        "Connection failed.",
+                        cause=exc,
+                        request_id=request_id,
+                        operation=operation_name,
+                        environment=self._config.environment,
+                        duration_ms=attempt_duration_ms,
+                    )
+                else:
+                    if isinstance(result, dict):
+                        rc = result.get("ResponseCode", "")
+                        if rc:
+                            span.set_attribute("mpesa.response_code", rc)
+                    return result
+
+                if attempt >= max_retries:
+                    raise typed_error
+                delay = calculate_backoff(
+                    attempt,
+                    self._config.retry_config.base_delay_ms,
+                    self._config.retry_config.max_delay_ms,
+                )
+                self._logger.warning(
+                    "Transport failure, backing off",
+                    extra={
+                        "delay": delay,
+                        "attempt": attempt,
+                        "request_id": request_id,
+                    },
+                )
+                time.sleep(delay)
+
+            raise MpesaAPIError(
+                "Request failed after retries.",
+                request_id=request_id,
+                operation=operation_name,
+                environment=self._config.environment,
+                duration_ms=attempt_duration_ms,
+            )
+
+    def _post(
+        self,
+        endpoint_key: str,
+        data: dict[str, Any] | list[Any],
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         url = get_full_url(self._config.environment, ENDPOINTS[endpoint_key])
-        return self._request("POST", url, data, endpoint_key)
+        return self._request("POST", url, data, endpoint_key, headers)
 
     def _get(self, endpoint_key: str, params: dict[str, Any]) -> dict[str, Any]:
         url = get_full_url(self._config.environment, ENDPOINTS[endpoint_key])
@@ -574,38 +789,42 @@ class Mpesa:
     def stk_push(self, request: STKPushRequest | dict[str, Any]) -> STKPushResponse:
         if isinstance(request, dict):
             request = STKPushRequest(**request)
-        if not request.Password and self._config.passkey:
-            timestamp = request.Timestamp or generate_timestamp()
-            request.Password = generate_password(
-                request.BusinessShortCode, self._config.passkey, timestamp
-            )
-            request.Timestamp = timestamp
-        result = self._post("STK_PUSH", request.model_dump())
-        return STKPushResponse(**result)
+        password, timestamp = resolve_stk_auth_values(
+            request.BusinessShortCode,
+            request.Password,
+            request.Timestamp,
+            self._config.passkey,
+        )
+        request.Password = password
+        request.Timestamp = timestamp
+        result = self._post("STK_PUSH", to_wire_dict(request))
+        return parse_typed(STKPushResponse, result)
 
     def stk_query(self, request: STKQueryRequest | dict[str, Any]) -> STKQueryResponse:
         if isinstance(request, dict):
             request = STKQueryRequest(**request)
-        if not request.Password and self._config.passkey:
-            timestamp = request.Timestamp or generate_timestamp()
-            request.Password = generate_password(
-                request.BusinessShortCode, self._config.passkey, timestamp
-            )
-            request.Timestamp = timestamp
-        result = self._post("STK_QUERY", request.model_dump())
-        return STKQueryResponse(**result)
+        password, timestamp = resolve_stk_auth_values(
+            request.BusinessShortCode,
+            request.Password,
+            request.Timestamp,
+            self._config.passkey,
+        )
+        request.Password = password
+        request.Timestamp = timestamp
+        result = self._post("STK_QUERY", to_wire_dict(request))
+        return parse_typed(STKQueryResponse, result)
 
     def c2b_register_url(self, request: C2BRegisterURLRequest | dict[str, Any]) -> C2BResponse:
         if isinstance(request, dict):
             request = C2BRegisterURLRequest(**request)
-        result = self._post("C2B_REGISTER_URL", request.model_dump())
-        return C2BResponse(**result)
+        result = self._post("C2B_REGISTER_URL", to_wire_dict(request))
+        return parse_typed(C2BResponse, result)
 
     def c2b_simulate(self, request: C2BSimulateRequest | dict[str, Any]) -> C2BResponse:
         if isinstance(request, dict):
             request = C2BSimulateRequest(**request)
-        result = self._post("C2B_SIMULATE", request.model_dump())
-        return C2BResponse(**result)
+        result = self._post("C2B_SIMULATE", to_wire_dict(request))
+        return parse_typed(C2BResponse, result)
 
     def b2c(self, request: B2CRequest | dict[str, Any]) -> B2CResponse:
         if isinstance(request, dict):
@@ -617,8 +836,9 @@ class Mpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.InitiatorName and self._config.initiator_name:
                 request.InitiatorName = self._config.initiator_name
-        result = self._post("B2C", request.model_dump(exclude_none=True))
-        return B2CResponse(**result)
+        validate_b2c_request(request)
+        result = self._post("B2C", to_wire_dict(request))
+        return parse_typed(B2CResponse, result)
 
     def reversal(self, request: ReversalRequest | dict[str, Any]) -> ReversalResponse:
         if isinstance(request, dict):
@@ -630,8 +850,8 @@ class Mpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = self._post("REVERSAL", request.model_dump())
-        return ReversalResponse(**result)
+        result = self._post("REVERSAL", to_wire_dict(request))
+        return parse_typed(ReversalResponse, result)
 
     def transaction_status(
         self, request: TransactionStatusRequest | dict[str, Any]
@@ -639,14 +859,19 @@ class Mpesa:
         if isinstance(request, dict):
             request.setdefault("SecurityCredential", self._config.security_credential)
             request.setdefault("Initiator", self._config.initiator_name)
-            request = TransactionStatusRequest(**request)
+            data = request
         else:
             if not request.SecurityCredential and self._config.security_credential:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = self._post("TRANSACTION_STATUS", request.model_dump())
-        return TransactionStatusResponse(**result)
+            data = to_wire_dict(request)
+        # A caller-held model can be mutated after construction, and
+        # model_copy/model_construct bypass validators. Rebuild from the
+        # serialized data so exactly-one is enforced at the call boundary.
+        request = TransactionStatusRequest(**data)
+        result = self._post("TRANSACTION_STATUS", to_wire_dict(request))
+        return parse_typed(TransactionStatusResponse, result)
 
     def account_balance(
         self, request: AccountBalanceRequest | dict[str, Any]
@@ -660,14 +885,19 @@ class Mpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = self._post("ACCOUNT_BALANCE", request.model_dump())
-        return AccountBalanceResponse(**result)
+        result = self._post("ACCOUNT_BALANCE", to_wire_dict(request))
+        return parse_typed(AccountBalanceResponse, result)
 
     def dynamic_qr(self, request: DynamicQRRequest | dict[str, Any]) -> DynamicQRResponse:
         if isinstance(request, dict):
             request = DynamicQRRequest(**request)
-        result = self._post("DYNAMIC_QR", request.model_dump())
-        return DynamicQRResponse(**result)
+        result = self._post("DYNAMIC_QR", to_wire_dict(request))
+        return parse_typed(DynamicQRResponse, result)
+
+    @property
+    def webhooks(self) -> WebhookManager:
+        """Shared callback manager configured from ``MpesaConfig``."""
+        return self._webhooks
 
     @property
     def stk_push_service(self) -> STKPushService:
@@ -737,8 +967,8 @@ class Mpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = self._post("B2B", request.model_dump())
-        return BusinessGoodsResponse(**result)
+        result = self._post("B2B", to_wire_dict(request))
+        return parse_typed(BusinessGoodsResponse, result)
 
     def business_pay_bill(
         self, request: BusinessPayBillRequest | dict[str, Any]
@@ -752,32 +982,40 @@ class Mpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = self._post("B2B", request.model_dump())
-        return BusinessGoodsResponse(**result)
+        result = self._post("B2B", to_wire_dict(request))
+        return parse_typed(BusinessGoodsResponse, result)
 
     def query_org_info(
         self, request: QueryOrgInfoRequest | dict[str, Any]
     ) -> QueryOrgInfoResponse:
         if isinstance(request, dict):
             request = QueryOrgInfoRequest(**request)
-        result = self._post("QUERY_ORG_INFO", request.model_dump())
-        return QueryOrgInfoResponse(**result)
+        result = self._post("QUERY_ORG_INFO", to_wire_dict(request))
+        return parse_typed(QueryOrgInfoResponse, result)
 
     def imsi_query(
         self, request: IMSIRequest | dict[str, Any]
     ) -> IMSIResponse:
         if isinstance(request, dict):
             request = IMSIRequest(**request)
-        result = self._post("IMSI", request.model_dump())
-        return IMSIResponse(**result)
+        result = self._post("IMSI", to_wire_dict(request))
+        return parse_typed(IMSIResponse, result)
+
+    def imsi_v2_query(
+        self, request: IMSIV2Request | dict[str, Any]
+    ) -> IMSIV2Response:
+        if isinstance(request, dict):
+            request = IMSIV2Request(**request)
+        result = self._post("IMSI_V2", to_wire_dict(request))
+        return parse_typed(IMSIV2Response, result)
 
     def iot_manage(
         self, request: IoTSIMRequest | dict[str, Any]
     ) -> IoTSIMResponse:
         if isinstance(request, dict):
             request = IoTSIMRequest(**request)
-        result = self._post("IOT_MANAGE", request.model_dump())
-        return IoTSIMResponse(**result)
+        result = self._post("IOT_MANAGE", to_wire_dict(request))
+        return parse_typed(IoTSIMResponse, result)
 
     @property
     def business_goods_service(self) -> BusinessGoodsService:
@@ -801,6 +1039,13 @@ class Mpesa:
         return IMSIService(self._post)
 
     @property
+    def imsi_v2_service(self) -> IMSIV2Service:
+
+        from daraja.services import IMSIV2Service
+
+        return IMSIV2Service(self._post)
+
+    @property
     def iot_service(self) -> IoTSIMService:
 
         from daraja.services import IoTSIMService
@@ -817,56 +1062,57 @@ class Mpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.InitiatorName and self._config.initiator_name:
                 request.InitiatorName = self._config.initiator_name
-        result = self._post("B2POCHI", request.model_dump(exclude_none=True))
-        return B2PochiResponse(**result)
+        result = self._post("B2POCHI", to_wire_dict(request))
+        return parse_typed(B2PochiResponse, result)
 
     def lipa_na_bonga_calculate(
         self, request: LipaNaBongaCalculateRequest | dict[str, Any]
     ) -> LipaNaBongaCalculateResponse:
         if isinstance(request, dict):
             request = LipaNaBongaCalculateRequest(**request)
-        result = self._post("LIPA_NA_BONGA_CALCULATE", request.model_dump())
-        return LipaNaBongaCalculateResponse(**result)
+        result = self._post("LIPA_NA_BONGA_CALCULATE", to_wire_dict(request))
+        return parse_typed(LipaNaBongaCalculateResponse, result)
 
     def lipa_na_bonga_redeem(
         self, request: LipaNaBongaRedeemRequest | dict[str, Any]
     ) -> LipaNaBongaRedeemResponse:
         if isinstance(request, dict):
             request = LipaNaBongaRedeemRequest(**request)
-        result = self._post("LIPA_NA_BONGA_REDEEM", request.model_dump())
-        return LipaNaBongaRedeemResponse(**result)
+        result = self._post("LIPA_NA_BONGA_REDEEM", to_wire_dict(request))
+        return parse_typed(LipaNaBongaRedeemResponse, result)
 
     def pull_transactions_register(
         self, request: PullTransactionsRegisterRequest | dict[str, Any]
     ) -> PullTransactionsRegisterResponse:
         if isinstance(request, dict):
             request = PullTransactionsRegisterRequest(**request)
-        result = self._post("PULL_TRANSACTIONS_REGISTER", request.model_dump())
-        return PullTransactionsRegisterResponse(**result)
+        result = self._post("PULL_TRANSACTIONS_REGISTER", to_wire_dict(request))
+        return parse_typed(PullTransactionsRegisterResponse, result)
 
     def pull_transactions_query(
         self, request: PullTransactionsQueryRequest | dict[str, Any]
     ) -> PullTransactionsQueryResponse:
         if isinstance(request, dict):
             request = PullTransactionsQueryRequest(**request)
-        result = self._post("PULL_TRANSACTIONS_QUERY", request.model_dump())
-        return PullTransactionsQueryResponse(**result)
+        result = self._post("PULL_TRANSACTIONS_QUERY", to_wire_dict(request))
+        return parse_typed(PullTransactionsQueryResponse, result)
 
     def swap(self, request: SwapRequest | dict[str, Any]) -> SwapResponse:
         if isinstance(request, dict):
             request = SwapRequest(**request)
-        result = self._post("SWAP", request.model_dump())
-        return SwapResponse(**result)
+        result = self._post("SWAP", to_wire_dict(request))
+        return parse_typed(SwapResponse, result)
 
     def bill_manager(self, request: dict[str, Any]) -> BillManagerResponse:
-        result = self._post("BILL_MANAGER", request)
-        return BillManagerResponse(**result)
+        headers = bill_manager_headers(self._config.bill_manager_app_key)
+        result = self._post("BILL_MANAGER", request, headers=headers)
+        return parse_typed(BillManagerResponse, result)
 
     def b2b_express(self, request: B2BExpressRequest | dict[str, Any]) -> B2BExpressResponse:
         if isinstance(request, dict):
             request = B2BExpressRequest(**request)
-        result = self._post("B2B_EXPRESS", request.model_dump())
-        return B2BExpressResponse(**result)
+        result = self._post("B2B_EXPRESS", to_wire_dict(request))
+        return parse_typed(B2BExpressResponse, result)
 
     def b2c_account_top_up(
         self, request: B2CAccountTopUpRequest | dict[str, Any]
@@ -880,14 +1126,14 @@ class Mpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = self._post("B2C_ACCOUNT_TOP_UP", request.model_dump())
-        return B2CAccountTopUpResponse(**result)
+        result = self._post("B2C_ACCOUNT_TOP_UP", to_wire_dict(request))
+        return parse_typed(B2CAccountTopUpResponse, result)
 
     def ratiba(self, request: RatibaRequest | dict[str, Any]) -> RatibaResponse:
         if isinstance(request, dict):
             request = RatibaRequest(**request)
-        result = self._post("RATIBA", request.model_dump())
-        return RatibaResponse(**result)
+        result = self._post("RATIBA", to_wire_dict(request))
+        return parse_typed(RatibaResponse, result)
 
     def tax_remittance(
         self, request: TaxRemittanceRequest | dict[str, Any]
@@ -901,8 +1147,8 @@ class Mpesa:
                 request.SecurityCredential = self._config.security_credential
             if not request.Initiator and self._config.initiator_name:
                 request.Initiator = self._config.initiator_name
-        result = self._post("TAX_REMITTANCE", request.model_dump())
-        return TaxRemittanceResponse(**result)
+        result = self._post("TAX_REMITTANCE", to_wire_dict(request))
+        return parse_typed(TaxRemittanceResponse, result)
 
     def mobile_center_fetch_offers(
         self, request: MobileCenterFetchOffersRequest | dict[str, Any]
@@ -910,15 +1156,15 @@ class Mpesa:
         if isinstance(request, dict):
             request = MobileCenterFetchOffersRequest(**request)
         result = self._get("MOBILE_CENTER_FETCH_OFFERS", {"msisdn": request.msisdn})
-        return MobileCenterFetchOffersResponse(**result)
+        return parse_typed(MobileCenterFetchOffersResponse, result)
 
     def mobile_center_purchase(
         self, request: MobileCenterPurchaseRequest | dict[str, Any]
     ) -> MobileCenterPurchaseResponse:
         if isinstance(request, dict):
             request = MobileCenterPurchaseRequest(**request)
-        result = self._post("MOBILE_CENTER_PURCHASE", request.model_dump())
-        return MobileCenterPurchaseResponse(**result)
+        result = self._post("MOBILE_CENTER_PURCHASE", to_wire_dict(request))
+        return parse_typed(MobileCenterPurchaseResponse, result)
 
     def mobile_center_status(
         self, request: MobileCenterStatusRequest | dict[str, Any]
@@ -929,21 +1175,21 @@ class Mpesa:
             "MOBILE_CENTER_STATUS",
             {"id": request.id, "serviceAccountId": request.serviceAccountId},
         )
-        return MobileCenterStatusResponse(**result)
+        return parse_typed(MobileCenterStatusResponse, result)
 
     def age_on_network(self, request: AgeOnNetworkRequest | dict[str, Any]) -> AgeOnNetworkResponse:
         if isinstance(request, dict):
             request = AgeOnNetworkRequest(**request)
-        result = self._post("AGE_ON_NETWORK", request.model_dump())
-        return AgeOnNetworkResponse(**result)
+        result = self._post("AGE_ON_NETWORK", to_wire_dict(request))
+        return parse_typed(AgeOnNetworkResponse, result)
 
     def mobile_number_validation(
         self, request: MobileNumberValidationRequest | dict[str, Any]
     ) -> MobileNumberValidationResponse:
         if isinstance(request, dict):
             request = MobileNumberValidationRequest(**request)
-        result = self._post("MOBILE_NUMBER_VALIDATION", request.model_dump())
-        return MobileNumberValidationResponse(**result)
+        result = self._post("MOBILE_NUMBER_VALIDATION", to_wire_dict(request))
+        return parse_typed(MobileNumberValidationResponse, result)
 
     def b2c_hakikisha(
         self, request: B2CHakikishaRequest | dict[str, Any]
@@ -979,7 +1225,7 @@ class Mpesa:
     def bill_manager_service(self) -> BillManagerService:
         from daraja.services import BillManagerService
 
-        return BillManagerService(self._post)
+        return BillManagerService(self._post, self._config.bill_manager_app_key)
 
     @property
     def b2b_express_service(self) -> B2BExpressService:
@@ -1034,6 +1280,11 @@ class Mpesa:
         self._config.consumer_secret = consumer_secret
         self._token_manager.invalidate()
         self._logger.info("Credentials rotated")
+
+    @property
+    def environment(self) -> str:
+        """Configured M-Pesa environment (``sandbox`` or ``production``)."""
+        return self._config.environment
 
     def get_access_token(self) -> str:
         """Fetch (and cache) an OAuth access token from the API."""

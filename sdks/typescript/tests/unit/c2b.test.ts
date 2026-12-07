@@ -3,8 +3,9 @@ import nock from "nock";
 import { MpesaApiClient } from "../../src/client/client.js";
 import { C2BService } from "../../src/services/c2b.js";
 import type { MpesaConfig } from "../../src/types/index.js";
+import { SANDBOX_BASE_URL } from "../../src/environment.js";
 
-const BASE = "https://sandbox.safaricom.co.ke";
+const BASE = SANDBOX_BASE_URL;
 
 function createClient(): MpesaApiClient {
   return new MpesaApiClient({

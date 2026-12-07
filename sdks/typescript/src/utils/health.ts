@@ -1,13 +1,25 @@
-import { MpesaApiClient } from "../client/client.js";
+import type { MpesaApiClient } from "../client/client.js";
+import type { MpesaEnvironment } from "../environment.js";
 import { VERSION } from "../environment.js";
 
-export interface HealthResponse {
-  status: "healthy" | "degraded" | "unhealthy";
+export interface HealthRuntime {
+  name: string;
   version: string;
-  timestamp: string;
+}
+
+/**
+ * Canonical health payload shared by the TypeScript helper and middleware.
+ *
+ * See `specs/05-data-model.md` section 5.9. Legacy runtime keys (`version`,
+ * `timestamp`, `uptime`, runtime-version) are never emitted.
+ */
+export interface HealthResponse {
+  status: "healthy" | "degraded";
   tokenOk: boolean;
-  uptime?: string;
-  nodeVersion?: string;
+  environment: MpesaEnvironment;
+  runtime: HealthRuntime;
+  checkedAt: string;
+  error?: string;
 }
 
 export async function createHealthCheck(client: MpesaApiClient): Promise<HealthResponse> {
@@ -19,14 +31,11 @@ export async function createHealthCheck(client: MpesaApiClient): Promise<HealthR
     tokenOk = false;
   }
 
-  const status = tokenOk ? "healthy" : "degraded";
-
   return {
-    status,
-    version: VERSION,
-    timestamp: new Date().toISOString(),
-    uptime: `${Math.floor(process.uptime())}s`,
-    nodeVersion: process.version,
+    status: tokenOk ? "healthy" : "degraded",
     tokenOk,
+    environment: client.getConfig().environment,
+    runtime: { name: "node", version: VERSION },
+    checkedAt: new Date().toISOString(),
   };
 }

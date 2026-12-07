@@ -44,7 +44,7 @@ export class WebhookRetryQueue {
       record.attempts++;
 
       try {
-        await this.webhookManager.handleEvent({
+        await this.webhookManager.dispatchVerifiedEvent({
           type: record.event,
           payload: record.payload,
         } as unknown as WebhookEvent);

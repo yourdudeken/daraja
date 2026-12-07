@@ -381,7 +381,7 @@ class PersistentWebhookRetryQueue:
     def _deliver(self, record: PersistentDeliveryRecord) -> None:
         new_attempts = record.attempts + 1
         try:
-            self._webhook_manager.emit(record.event, record.payload)
+            self._webhook_manager.dispatch_verified_event(record.event, record.payload)
             self._logger.info("Retrying webhook delivery",
                               extra={"event": record.event, "attempt": new_attempts})
         except Exception as e:

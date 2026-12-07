@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-__all__ = ["redact", "scrub_secrets", "SECRET_KEY_RE", "PII_KEY_RE", "MSISDN_RE"]
+__all__ = ["redact", "scrub_output", "scrub_secrets", "SECRET_KEY_RE", "PII_KEY_RE", "MSISDN_RE"]
 
 # Key names that denote a secret. Also used inside the free-text pair regex, so
 # keep the alternation quote/sep-free.
@@ -37,9 +37,15 @@ _SECRET_NAMES = (
 # Keys whose values are secrets and whose whole subtree must be removed.
 SECRET_KEY_RE = re.compile(_SECRET_NAMES, re.IGNORECASE)
 
-# Keys whose values are personal data (phone numbers, government IDs).
+# Keys whose values are personal data (phone numbers, account data, IDs).
+# Kept literally identical to the TypeScript/MCP policy so the shared fixture
+# verifies one rule set across Python, TypeScript, and MCP.
 PII_KEY_RE = re.compile(
-    r"(phone|msisdn|customer|receiver|idnumber|id_number|idtype|id_type)",
+    r"(phone|msisdn|customer|receiver|idnumber|id_number|idtype|id_type|account"
+    r"|accountnumber|account_no|accountholder|email|emailaddress|nationalid|passport"
+    r"|transaction|transactionid|transid|mpesareceipt|receipt|referencenumber"
+    r"|referenceno|shortcode|businessshortcode|paybill|till|organization|orgname"
+    r"|merchant|party|partya|partyb)",
     re.IGNORECASE,
 )
 
@@ -98,4 +104,21 @@ def redact(value: Any, key: str = "", _depth: int = 0) -> Any:
         return {k: redact(v, str(k), _depth + 1) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [redact(item, key, _depth + 1) for item in value]
+    return value
+
+
+def scrub_output(value: Any, _depth: int = 0) -> Any:
+    """Scrub free-text secrets and mask MSISDNs without removing business fields.
+
+    Used for CLI success output: the operator asked for the data, so only
+    embedded credentials and phone numbers are protected.
+    """
+    if _depth > _MAX_DEPTH:
+        return "[REDACTED]"
+    if isinstance(value, str):
+        return scrub_secrets(value)
+    if isinstance(value, dict):
+        return {k: scrub_output(v, _depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrub_output(item, _depth + 1) for item in value]
     return value

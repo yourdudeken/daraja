@@ -13,13 +13,20 @@ from daraja.webhooks import WebhookManager
 fastapi = pytest.importorskip("fastapi")
 TestClient = pytest.importorskip("fastapi.testclient").TestClient
 
+CHECK_HEADER = "x-internal-callback-check"
+ALGORITHM = "hmac-sha256"
+SECRET = "s3cret"
+
 
 class RecordingManager(WebhookManager):
     def __init__(self):
-        super().__init__()
+        super().__init__(verify_signature=False)
         self.emitted = []
 
-    def emit(self, event_type, payload):
+    def emit(self, event_type, payload, context=None):
+        self.emitted.append((event_type, payload))
+
+    def dispatch_verified_event(self, event_type, payload):
         self.emitted.append((event_type, payload))
 
 
@@ -36,6 +43,7 @@ def _make_app(manager=None, secret="", mpesa_client=None, verify_signature=None)
         # applied; signature tests pass a secret and expect verification.
         verify_signature = bool(secret)
 
+    policy = {"header": CHECK_HEADER, "algorithm": ALGORITHM} if secret else {}
     app = FastAPI()
     app.include_router(
         create_fastapi_router(
@@ -43,6 +51,7 @@ def _make_app(manager=None, secret="", mpesa_client=None, verify_signature=None)
             secret,
             mpesa_client,
             verify_signature=verify_signature,
+            **policy,
         )
     )
     return app
@@ -147,27 +156,34 @@ def _b2c_body():
 
 
 def _c2b_confirmation_body():
+    # Typed C2B shape: amounts/codes are strings and confirmation callbacks
+    # carry a non-blank OrgAccountBalance (FR-08, AC-12).
     return {
         "TransactionType": "Pay Bill",
         "TransID": "RKTQDM7W6S",
         "TransTime": "20191122063845",
-        "TransAmount": 100,
-        "BusinessShortCode": 600984,
+        "TransAmount": "100.00",
+        "BusinessShortCode": "600984",
         "BillRefNumber": "ref",
-        "MSISDN": 254708374149,
+        "MSISDN": "254708374149",
         "FirstName": "John",
+        "OrgAccountBalance": "100.00",
     }
 
 
 def _c2b_validation_body():
+    # Validation callbacks carry a blank OrgAccountBalance, which distinguishes
+    # them from confirmations without relying on TransID presence.
     return {
         "TransactionType": "Pay Bill",
         "TransID": "",
         "TransTime": "20191122063845",
-        "TransAmount": 100,
-        "BusinessShortCode": 600984,
+        "TransAmount": "100.00",
+        "BusinessShortCode": "600984",
         "BillRefNumber": "ref",
-        "MSISDN": 254708374149,
+        "MSISDN": "254708374149",
+        "FirstName": "John",
+        "OrgAccountBalance": "",
     }
 
 
@@ -186,7 +202,10 @@ class TestFastAPIRouter:
             body = resp.json()
             assert body["status"] == "healthy"
             assert body["tokenOk"] is True
-            assert "version" in body
+            assert body["environment"] == "sandbox"
+            assert body["runtime"]["name"] == "python"
+            assert "checkedAt" in body
+            assert "version" not in body
         finally:
             client.close()
 
@@ -280,10 +299,12 @@ class TestFastAPIRouter:
 
     def test_webhook_fails_closed_when_verification_enabled_without_secret(self):
         manager = RecordingManager()
-        # Enabling verification without a secret must fail at construction,
-        # not silently serve unverified traffic.
-        with pytest.raises(ValueError, match="requires a secret"):
-            _make_app(manager, verify_signature=True)
+        # Verification stays on; a callback without an explicit policy is
+        # rejected at the boundary instead of silently reaching a handler.
+        app = _make_app(manager, verify_signature=True)
+        with TestClient(app) as tc:
+            resp = tc.post("/mpesa/webhook", json=_stk_body())
+        assert resp.status_code == 401
         assert not manager.emitted
 
     def test_webhook_missing_signature(self):
@@ -298,7 +319,7 @@ class TestFastAPIRouter:
             resp = tc.post(
                 "/mpesa/webhook",
                 json=_stk_body(),
-                headers={"x-mpesa-signature": "deadbeef"},
+                headers={CHECK_HEADER: "deadbeef"},
             )
         assert resp.status_code == 401
 
@@ -311,7 +332,7 @@ class TestFastAPIRouter:
             resp = tc.post(
                 "/mpesa/webhook",
                 json=body,
-                headers={"x-mpesa-signature": signature},
+                headers={CHECK_HEADER: signature},
             )
         assert resp.status_code == 200
         assert manager.emitted[0][0] == "stk:callback"
