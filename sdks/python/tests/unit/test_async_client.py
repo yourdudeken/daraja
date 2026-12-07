@@ -1,6 +1,7 @@
 """Tests for the async Mpesa client: wrapper methods, token manager, and lifecycle."""
 
 import asyncio
+import logging
 import time
 
 import httpx
@@ -1025,3 +1026,37 @@ async def test_async_shared_cache_write_failure_does_not_fail_the_call():
     finally:
         await client.close()
         cache.dispose()
+
+
+@pytest.mark.anyio
+async def test_async_api_error_log_does_not_emit_raw_body(caplog):
+    """Provider bodies stay out of async client logs (FR-18, NFR-03, AC-23)."""
+    from daraja.exceptions import MpesaAPIError
+
+    sentinel = "LEAK-SENTINEL-async-7b1"
+    client = AsyncMpesa(make_config())
+    try:
+        with respx.mock:
+            respx.get(
+                f"{SANDBOX_BASE_URL}/oauth/v1/generate",
+                params={"grant_type": "client_credentials"},
+            ).respond(200, json={"access_token": "async-token", "expires_in": 3599})
+            respx.post(
+                f"{SANDBOX_BASE_URL}/mpesa/stkpush/v1/processrequest"
+            ).respond(
+                400,
+                json={"errorCode": "400.002.02", "errorMessage": sentinel},
+            )
+            with caplog.at_level(logging.DEBUG, logger="mpesa"):
+                with pytest.raises(MpesaAPIError):
+                    await client._request(
+                        "POST",
+                        f"{SANDBOX_BASE_URL}/mpesa/stkpush/v1/processrequest",
+                        {},
+                    )
+        assert sentinel not in caplog.text
+        assert any(
+            "API error response" in record.message for record in caplog.records
+        )
+    finally:
+        await client.close()

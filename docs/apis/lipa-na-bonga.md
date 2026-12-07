@@ -1,6 +1,6 @@
 # Lipa Na Bonga
 
-> **Status:**  Implemented per the docs in (Python, TypeScript), but the sandbox returns `404` for both endpoints. Request/response shapes match the docs exactly.
+> **Status:**  Implemented in Python and TypeScript using the v2 endpoint paths below (official v3 documentation). Request/response shapes match the documented fields. Endpoint availability is not exercised by the offline test suite; verify against the sandbox before production use.
 
 Calculate Bonga Points redemption value and redeem points to pay for goods/services.
 
@@ -8,8 +8,8 @@ Calculate Bonga Points redemption value and redeem points to pay for goods/servi
 
 | Operation | Method | Path |
 | --- | --- | --- |
-| Calculate Points | `POST` | `/v1/lipa/na/bonga/calculate-points` |
-| Redeem Paybill | `POST` | `/v1/lipa/na/bonga/redeem-paybill` |
+| Calculate Points | `POST` | `/lipa/na/bonga/v2/api/v2/calculator/amount` |
+| Redeem Paybill | `POST` | `/lipa/na/bonga/v2/api/v1/merchant-redemptions/initiate` |
 
 ## Request fields
 

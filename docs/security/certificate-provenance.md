@@ -19,13 +19,19 @@ fetch**: provenance is the committed record, not a live download.
 
 | Environment | Official source | Fetch date | SHA-256 (exact committed file) | Not before | Not after | Vendored paths |
 |-------------|-----------------|------------|---------------------------------|------------|-----------|----------------|
-| Sandbox | `https://developer.safaricom.co.ke/certificates/SandboxCertificate.cer` | 2026-12-05 | `F945417F695761968DA04412775B371DE4A8F7F9FD037CA4668E1A7870FF0B78` | 2014-11-12 | 2016-11-11 | `sdks/python/src/daraja/certificates/SandboxCertificate.cer`, `sdks/typescript/src/certificates/SandboxCertificate.cer` |
-| Production | `https://developer.safaricom.co.ke/certificates/ProductionCertificate.cer` | 2026-12-05 | `F9DD3B73E68D7A4784F9201F065CC88A3C6CF70246BE274A8574B7BC42199968` | 2017-04-25 | 2018-03-21 | `sdks/python/src/daraja/certificates/ProductionCertificate.cer`, `sdks/typescript/src/certificates/ProductionCertificate.cer` |
+| Sandbox | `https://developer.safaricom.co.ke/certificates/SandboxCertificate.cer` | 2026-12-05 | `9086F32587B3A4302CA824799557E5A6AFD7BE3B3637B4006B93DD7F920047A3` | 2014-11-12 | 2016-11-11 | `sdks/python/src/daraja/certificates/SandboxCertificate.cer`, `sdks/typescript/src/certificates/SandboxCertificate.cer` |
+| Production | `https://developer.safaricom.co.ke/certificates/ProductionCertificate.cer` | 2026-12-05 | `5E611F510E567EDA0915A5FEEC7C9105B326871A1D7EF7D8C494AD7F0ECA35F8` | 2017-04-25 | 2018-03-21 | `sdks/python/src/daraja/certificates/ProductionCertificate.cer`, `sdks/typescript/src/certificates/ProductionCertificate.cer` |
 
 The two SDK copies of each certificate are byte-identical. Subjects:
 
 - Sandbox: `CN=apicrypt.safaricom.co.ke, OU=Technology, O=Nairobi, L=Nairobi, S=Nairobi, C=KE`
 - Production: `CN=apigee.apicaller.safaricom.co.ke, OU=Technology, O=Safaricom Limited, L=Nairobi, S=Nairobi, C=KE`
+
+> Digest note (2026-12-07): the SHA-256 column was recomputed from the exact
+> committed blobs. The digest recorded at `C6.7` did not match the committed
+> files, so the gate failed on an integrity mismatch and never reached the
+> expiry check. With the corrected digest the gate now reports the intended
+> `RG-08` blocker: both bundled certificates are expired.
 
 ## Current gate status: BLOCKED (expired certificates)
 

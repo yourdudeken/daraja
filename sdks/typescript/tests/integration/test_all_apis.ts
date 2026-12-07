@@ -384,7 +384,7 @@ async function test17IMSI() {
 }
 
 const IOT_VPN = process.env.MPESA_IOT_VPN_GROUP ?? "1-555162310488_VPN";
-const IOT_USER = process.env.MPESA_IOT_USERNAME ?? "darajasandbox@safaricom.co.ke";
+const IOT_USER = process.env.MPESA_IOT_USERNAME ?? "sandbox-iot-user@example.invalid";
 
 async function test18IoT() {
   console.log("\n18. IoT SIM Management");

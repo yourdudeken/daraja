@@ -594,7 +594,6 @@ class AsyncMpesa:
                     "API error response",
                     extra={
                         "status": exc.response.status_code,
-                        "body": exc.response.text,
                         "request_id": request_id,
                     },
                 )
@@ -694,7 +693,6 @@ class AsyncMpesa:
                             "API error response",
                             extra={
                                 "status": exc.status_code,
-                                "body": exc.response.text,
                                 "request_id": request_id,
                             },
                         )

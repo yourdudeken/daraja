@@ -49,19 +49,6 @@ def _parse_decimal(value: Any) -> Decimal:
 RequestModel = TypeVar("RequestModel", bound=BaseModel)
 
 
-def validate_request(
-    model: type[RequestModel], request: RequestModel | dict[str, Any]
-) -> RequestModel:
-    """Validate a dict or caller-held model at one SDK boundary.
-
-    Re-serializing a model instance before validation catches post-construction
-    mutation, ``model_copy``, and ``model_construct`` bypasses. The same
-    ``pydantic.ValidationError`` is raised for direct-client and service calls.
-    """
-    data = request.model_dump() if isinstance(request, BaseModel) else request
-    return model.model_validate(data)
-
-
 def to_wire_dict(request: BaseModel) -> dict[str, Any]:
     """Serialize with the single Python wire policy.
 

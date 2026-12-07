@@ -585,7 +585,6 @@ class Mpesa:
                     "API error response",
                     extra={
                         "status": exc.response.status_code,
-                        "body": exc.response.text,
                         "request_id": request_id,
                     },
                 )
@@ -686,7 +685,6 @@ class Mpesa:
                             "API error response",
                             extra={
                                 "status": exc.status_code,
-                                "body": exc.response.text,
                                 "request_id": request_id,
                             },
                         )

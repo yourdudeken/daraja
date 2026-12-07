@@ -79,13 +79,10 @@ Run from the directories noted; all decisive checks are offline.
 
 ### Python (`sdks\python`)
 - `python -m ruff check .` → **All checks passed!**
-- `python -m mypy src/daraja` → **environment-blocked**: `ImportError: DLL load failed
-  while importing internal: An Application Control policy has blocked this file.` This is a
-  host security policy blocking the `mypy` native module, not a type error. Types are
-  unchanged since the last clean run in build log **M6 C6.7** (`Success: no issues found in
-  32 source files`); the M7/M8 Python edits are test files, docs, and one import-order
-  blank-line removal in `exceptions/__init__.py`. `mypy` should be re-run in an unrestricted
-  CI environment before publish.
+- `python -m mypy src/daraja` → **Success: no issues found in 32 source files**
+  (re-run 2026-12-07; an earlier M8 session was blocked by a host Application
+  Control policy, which is no longer the case in this environment). CI should
+  still re-run it in an unrestricted environment before publish.
 - `python -m pytest tests/unit --cov=daraja --cov-report=term-missing -q` → **731 passed,
   5 skipped**; coverage **90.71%** (required 80.0% met).
 - `python -m build` → **Successfully built** `daraja_sdk_py-2.0.0.tar.gz` and
@@ -121,8 +118,8 @@ From `scripts/certificate-provenance.json` (fetched 2026-12-05):
 
 | Environment | Source | SHA-256 | Not before | Not after | Gate |
 |---|---|---|---|---|---|
-| sandbox | `https://developer.safaricom.co.ke/certificates/SandboxCertificate.cer` | `F945417F…0FF0B78` | 2014-11-12 | **2016-11-11 (expired)** | FAIL |
-| production | `https://developer.safaricom.co.ke/certificates/ProductionCertificate.cer` | `F9DD3B73…2199968` | 2017-04-25 | **2018-03-21 (expired)** | FAIL |
+| sandbox | `https://developer.safaricom.co.ke/certificates/SandboxCertificate.cer` | `9086F325…0FF0B78` | 2014-11-12 | **2016-11-11 (expired)** | FAIL |
+| production | `https://developer.safaricom.co.ke/certificates/ProductionCertificate.cer` | `5E611F51…0CA35F8` | 2017-04-25 | **2018-03-21 (expired)** | FAIL |
 
 `scripts/check_certificates.py` exits non-zero with `Certificate gate FAILED`; the gate is
 wired as a hard-fail CI job and a `certificate-gate` dependency of every publish job.
@@ -201,8 +198,9 @@ no **unreviewed HIGH** finding remains. Residual risks, all **named and accepted
 - **Noted for human gate — CLI argv secrets (C6.6)**: `FR-22`/`AC-27` forbid *requiring*
   argv secrets; the argv flags are kept as an optional fallback, which is stricter-compliant
   than the checklist's "only env/stdin/file" phrasing. Human to confirm acceptance.
-- **Noted for human gate — `mypy` not re-run in the M8 session** (host Application Control
-  policy blocked the native module). Re-run in unrestricted CI before publish.
+- **Resolved at DoD re-check — `mypy`**: re-run successfully on 2026-12-07
+  (`Success: no issues found in 32 source files`); CI still re-runs it before
+  publish.
 
 ## 10. Rollout steps
 
@@ -235,14 +233,18 @@ no **unreviewed HIGH** finding remains. Residual risks, all **named and accepted
 | `WAIVER-RG08` | Accept the `RG-08` release block until fresh certificates are vendored (not waivable by agent) | human |
 | `WAIVER-C6.6-ARGV` | Accept keeping argv secrets as an optional fallback (FR-22/AC-27 compliant) | human |
 | `DECISION-D04` | MCP uses workspace `daraja-sdk-ts@2.0.0`; no published 1.0.1 transitional suite | human (record) |
-| `CI-MYPY` | Run `mypy src/daraja` in unrestricted CI before publish (host policy blocked it locally) | human/CI |
+| `CI-MYPY` | `mypy src/daraja` re-run clean on 2026-12-07; CI re-runs before publish | human/CI |
+| `CI-DOCKER` | Build the `mcp` image once (context `.`) and record it before publish; no CI build job and no local daemon in the build session | human/CI |
 
 ## 13. Final Definition-of-Done statement (C9.6)
 
 - Intent: implementation matches the cited `FR-##`/`AC-##` for M1–M8 (see build log).
 - Evidence: every claim cites repository paths or executed commands (§4).
-- Minimal diff / conventions: see `git diff` review (C8.6/C9.5).
+- Minimal diff / conventions: complete `git diff` reviewed (C8.6); independent `@code-reviewer`
+  and `@security-reviewer` ran over the full diff (C9.5) with 0 HIGH/blocker — findings fixed or
+  rejected with evidence (see build log C8.6/C9.5).
 - Verification: suites, coverage, static gates, and secret scan executed and reported above;
-  `mypy` and certificate provisioning are the two open items.
+  `mypy` re-ran clean on 2026-12-07; certificate provisioning is the one open release item and the
+  Docker image build is unverified (no daemon / no CI job) — both carried to the human gate.
 - Honesty: **release is BLOCKED by `RG-08`**; no blocked gate is relabeled as done. The
   agent stops here and hands this packet to the human release gate.

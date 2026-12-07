@@ -63,13 +63,34 @@ def _not_after(cert_path: Path) -> datetime:
 def check(manifest: Path, root: Path, now: datetime | None = None) -> list[str]:
     """Return a list of human-readable failures (empty means the gate passes)."""
     now = now or datetime.now(timezone.utc)
-    data = json.loads(manifest.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"manifest: could not read/parse {manifest} ({exc})"]
     failures: list[str] = []
 
-    for entry in data["certificates"]:
-        environment = entry["environment"]
-        expected = entry["sha256"].upper()
-        for relative in entry["files"]:
+    certificates = data.get("certificates") if isinstance(data, dict) else None
+    if not isinstance(certificates, list) or not certificates:
+        return ["manifest: 'certificates' must be a non-empty list"]
+
+    for entry in certificates:
+        if not isinstance(entry, dict):
+            failures.append("manifest: certificate entry is not an object")
+            continue
+        environment = entry.get("environment")
+        if not isinstance(environment, str) or not environment:
+            failures.append("manifest: certificate entry is missing 'environment'")
+            continue
+        expected = entry.get("sha256")
+        if not isinstance(expected, str) or not expected:
+            failures.append(f"{environment}: manifest entry is missing 'sha256'")
+            continue
+        files = entry.get("files")
+        if not isinstance(files, list) or not files:
+            failures.append(f"{environment}: manifest entry is missing 'files'")
+            continue
+        expected = expected.upper()
+        for relative in files:
             path = root / relative
             label = f"{environment} ({relative})"
             if not path.is_file():
@@ -77,12 +98,14 @@ def check(manifest: Path, root: Path, now: datetime | None = None) -> list[str]:
                 continue
 
             actual = _sha256(path)
-            if actual != expected:
+            hash_ok = actual == expected
+            if not hash_ok:
                 failures.append(
                     f"{label}: SHA-256 mismatch (expected {expected}, found {actual})"
                 )
-                continue
 
+            # Always evaluate expiry, even on a hash mismatch, so a digest
+            # problem cannot mask an expired-certificate release block.
             try:
                 expiry = _not_after(path)
             except Exception as exc:  # noqa: BLE001 - report any parse failure
@@ -94,7 +117,7 @@ def check(manifest: Path, root: Path, now: datetime | None = None) -> list[str]:
                     f"{label}: certificate expired on {expiry:%Y-%m-%d} "
                     f"(now {now:%Y-%m-%d})"
                 )
-            else:
+            elif hash_ok:
                 print(
                     f"OK  {label}: valid until {expiry:%Y-%m-%d} "
                     f"sha256={expected}"
