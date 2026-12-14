@@ -25,10 +25,12 @@ connection-pool subsystems:
 
 | Option | Default | Purpose |
 | ------ | ------- | ------- |
-| `retryConfig` / `retry_config` | 3 retries, base 1000ms, max 30000ms | Exponential backoff + jitter (see [Retry semantics](#retry-semantics)) |
+| `retryConfig` / `retry_config` | 3 retries, base 1000ms, max 30000ms | Backoff envelope for replayable requests (see [Retry semantics](#retry-semantics)) |
+| `retryMoneyMovingPosts` / `retry_money_moving_posts` | `false` | Explicit, additive opt-in for money-POST retries |
+| `retryAllowlist` / `retry_allowlist` | `{ operations: ["B2C"] }` | Narrow retry allowlist; `B2C` is the only accepted value |
 | `circuitBreakerConfig` / `circuit_breaker_config` | — | Fail fast when upstream is unhealthy |
 | `rateLimiterConfig` / `rate_limiter_config` | — | Per-endpoint rate limiting |
-| `enableIdempotency` / `enable_idempotency` | `true` | Replay-safe idempotent requests |
+| `enableIdempotency` / `enable_idempotency` | `true` | Local concurrent dedupe and short-lived response cache; no wire header |
 | `idempotencyStore` / `idempotency_store` | in-memory | Persistent idempotency store backend |
 | `connectionPoolConfig` / `connection_pool_config` | 50 max connections | Connection pool tuning |
 | `sharedTokenCache` / `shared_token_cache` | — | Share the OAuth token across instances |
@@ -45,25 +47,33 @@ backoff envelope. These values are applied by every SDK (`base_delay_ms` /
   callers from retrying in lockstep (retry storms).
 - **Retryable outcomes:** HTTP `408`, `429`, `500`, `502`, `503`, `504` and
   connection/timeout failures.
-- **Method policy (Python):** every retryable method is retried, including
-  `POST`. A retry reuses the same `X-Idempotency-Key` when idempotency is enabled
-  (`enable_idempotency`, default `true`). With `enable_idempotency=false` no key
-  is sent and a `POST` retry may duplicate the request — avoid it for
-  money-moving calls.
-- **Method policy (TypeScript):** `GET`, `HEAD` and `OPTIONS` are retried. A `POST`
-  is retried only when it carries a non-empty `X-Idempotency-Key`. The SDK
-  generates that key while `enableIdempotency` is on (default) and overwrites any
-  key you set yourself, so a caller-supplied header only takes effect with
-  `enableIdempotency=false` — use one of the two to opt into `POST` retries. Every
-  attempt reuses that exact key, so a server that honours it sees one logical
-  request. With `enableIdempotency=false` and no key of your own, a `POST` is
-  attempted once however large `maxRetries` is, so a payment is never blindly
-  re-sent.
+- **Method policy:** Read-style methods (`GET`, `HEAD`, `OPTIONS`) keep the
+  configured retry budget. Every money-moving `POST` gets exactly one outbound
+  attempt by default, regardless of `maxRetries` or local dedupe settings.
+- **B2C-only opt-in:** Set `retry_money_moving_posts=true` (Python) or
+  `retryMoneyMovingPosts=true` (TypeScript) and keep `operations=["B2C"]`. The
+  caller must supply a non-empty, merchant-generated `OriginatorConversationID`;
+  a missing or blank value fails before any HTTP request. Opt-in retries reuse
+  that identifier verbatim. The endpoint path, not a caller-supplied operation
+  label, decides eligibility: Account Balance, Tax Remittance, STK, reversal and
+  every other operation remain single-attempt for `POST` under this program.
+  The M-PESA-generated Account Balance originator is never a merchant dedupe key.
+- **Failure policy:** Permitted retries cover the transient statuses above plus
+  connection/timeout failures. HTTP `429` uses `Retry-After` as client HTTP
+  behavior only, not a Daraja dedupe contract; malformed values fall back to
+  configured backoff and server-supplied delays are capped by `max_delay_ms`
+  / `maxDelayMs`. Canceled requests and non-transient `4xx` responses are not
+  retried. Each business attempt is recorded as a separate circuit-breaker call,
+  and retry counts/reasons are logged. TypeScript internal OAuth token fetches
+  keep their own bounded replayable GET retries outside that business breaker
+  count; Python token fetches remain single-attempt.
 
 ### Idempotency keys
 
-While idempotency is enabled (the default) every state-changing `POST` carries
-an `X-Idempotency-Key` derived from the request itself:
+While idempotency is enabled (the default), the SDK derives a local dedupe key
+from the request itself. It is never sent to Daraja and is never treated as a
+provider replay guarantee:
+
 
 - The key covers the credential, the method, the URL and the body with object
   keys sorted, so key ordering does not change it.
@@ -77,26 +87,24 @@ an `X-Idempotency-Key` derived from the request itself:
 
 What that means in practice:
 
-- **Concurrent duplicates collapse.** Only one of the identical submissions in
-  flight at the same time is sent; the others wait and receive its response
-  instead of moving money twice. This holds within one client instance. Across
-  processes the shared store answers a repeat once the first submission has
-  completed.
+- **Concurrent duplicates collapse locally.** Only one of the identical
+  submissions in flight at the same time is sent through this client; the others
+  wait and receive its response instead of moving money twice. This holds within
+  one client instance. Across processes the shared store answers a repeat once
+  the first submission has completed.
 - **Successes are remembered for 24 hours.** A repeat within that window is
-  served from the store without calling the API again.
+  served from the local store without calling the API again.
 - **Read-style POSTs are never cached.** Queries, status checks, balance
   lookups, validations and calculations change nothing at Daraja, so their
   response is not stored: a repeated query reaches the API and observes the new
-  server state (a balance that moved, a status that advanced). Only
-  state-changing operations — payments, reversals, registrations, invoices —
-  are cached, which is what makes a repeat of those safe.
-- **Failures are never stored.** A retry after a network error, a timeout or an
-  API rejection still reaches M-Pesa. If the submission others are waiting on
-  fails, TypeScript hands those callers the same error while Python lets each
-  waiter attempt for itself — either way every attempt carries the same key.
+  server state (a balance that moved, a status that advanced).
+- **Failures are never stored.** A later submission after a network error, a
+  timeout or an API rejection still reaches M-Pesa. If the submission others are
+  waiting on fails, TypeScript hands those callers the same error while Python
+  lets each waiter attempt for itself.
 - Setting `enableIdempotency` / `enable_idempotency` to `false` with no store of
-  your own turns all of this off: no key is generated, nothing is stored and
-  repeats are sent as-is.
+  your own turns all of this off: no local key is generated, nothing is stored
+  and repeats are sent as-is.
 
 Keys are derived per SDK: a store shared by a Python and a TypeScript client
 keeps each one's entries separate (they never collide, and they do not

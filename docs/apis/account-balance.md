@@ -72,8 +72,15 @@ const response = await mpesa.accountBalance.query({
 
 ## Notes
 
-- `Initiator` and `SecurityCredential` are auto-filled from the SDK configuration when omitted.
+- `Initiator` and `SecurityCredential` are auto-filled from the SDK configuration when omitted; request values take precedence. TypeScript fails before HTTP with a field-only `ValidationError` if either value is absent from both the request and resolved config.
 - The balance is not returned synchronously — it arrives via the `ResultURL` callback as an `MpesaResult` payload.
 - The callback's `ResultParameters` contains an `AccountBalance` field with a pipe-delimited string describing working, utility, charges paid, settlement, and float accounts.
 - Parsed balances are exact: `Decimal` in Python and `string` in TypeScript — never `float`/`number` (see [Money & Decimal Precision](../money.md)).
 - `IdentifierType` defaults to `4` (organization short code).
+- Each account record has **exactly six** pipe-separated fields: name, currency, available, uncleared, reserved, and a sixth value with no official label.
+- **Migration note (six-part balance parsing):**
+  - **Was:** earlier SDK versions parsed the first five fields, silently dropped the sixth, and could return a partially parsed record from a short string. Earlier guidance also inferred `currentBalance` and `unclearFunds` as names for the parsed amounts.
+  - **Now:** the sixth value is exposed as `unmappedValue` on `AccountInfo` (Python `Decimal`, TypeScript exact decimal `string`), and the documented names are `availableBalance`, `unclearedFunds`, and `reservedFunds`. The inferred `currentBalance`/`unclearFunds` names are removed. A record with fewer or more than six fields, or an amount that is not a plain decimal string, is rejected with a typed validation error instead of being parsed partially.
+  - **Caller action:** rename any `currentBalance`/`unclearFunds` reads to `availableBalance`/`unclearedFunds`; read the sixth value, if at all, only as opaque `unmappedValue`; handle the validation error for malformed callback records.
+  - **Version impact:** a breaking change in 2.0 for account-balance consumers. The provider wire format is unchanged. To roll back, revert the parser and model change together or fix the callback data; never re-map `unmappedValue` to a money field.
+- `unmappedValue` is opaque metadata. No financial calculation, balance total, or business decision reads it; use `availableBalance`, `unclearedFunds`, and `reservedFunds` for money logic.

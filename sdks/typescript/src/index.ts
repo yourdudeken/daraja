@@ -11,6 +11,7 @@ import {
   BusinessGoodsService,
   QueryOrgInfoService,
   IMSIService,
+  IMSIV2Service,
   IoTSIMService,
   B2PochiService,
   LipaNaBongaService,
@@ -40,6 +41,7 @@ export class Mpesa {
   public readonly businessGoods: BusinessGoodsService;
   public readonly queryOrgInfo: QueryOrgInfoService;
   public readonly imsi: IMSIService;
+  public readonly imsiV2: IMSIV2Service;
   public readonly iot: IoTSIMService;
   public readonly b2Pochi: B2PochiService;
   public readonly lipaNaBonga: LipaNaBongaService;
@@ -69,12 +71,13 @@ export class Mpesa {
     this.businessGoods = new BusinessGoodsService(this.client);
     this.queryOrgInfo = new QueryOrgInfoService(this.client);
     this.imsi = new IMSIService(this.client);
+    this.imsiV2 = new IMSIV2Service(this.client);
     this.iot = new IoTSIMService(this.client);
     this.b2Pochi = new B2PochiService(this.client);
     this.lipaNaBonga = new LipaNaBongaService(this.client);
     this.pullTransactions = new PullTransactionsService(this.client);
     this.swap = new SwapService(this.client);
-    this.billManager = new BillManagerService(this.client);
+    this.billManager = new BillManagerService(this.client, config.billManagerAppKey);
     this.b2bExpress = new B2BExpressService(this.client);
     this.ratiba = new RatibaService(this.client);
     this.taxRemittance = new TaxRemittanceService(this.client);
@@ -84,6 +87,10 @@ export class Mpesa {
     this.b2cHakikisha = new B2CHakikishaService(this.client);
     this.webhooks = new WebhookManager({
       passkey: config.passkey,
+      secret: config.webhookSecret,
+      header: config.webhookHeader,
+      algorithm: config.webhookAlgorithm,
+      verifySignature: config.verifyWebhookSignature ?? true,
     });
   }
 }

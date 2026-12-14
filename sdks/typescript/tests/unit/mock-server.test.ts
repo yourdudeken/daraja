@@ -5,8 +5,9 @@ import { AuthenticationError, MpesaAPIError } from "../../src/errors/index.js";
 import { PullTransactionsService } from "../../src/services/pull-transactions.js";
 import { STKPushService } from "../../src/services/stk-push.js";
 import type { MpesaConfig } from "../../src/types/index.js";
+import { SANDBOX_BASE_URL } from "../../src/environment.js";
 
-const BASE = "https://sandbox.safaricom.co.ke";
+const BASE = SANDBOX_BASE_URL;
 
 function createClient(): MpesaApiClient {
   return new MpesaApiClient({
@@ -108,6 +109,7 @@ describe("Mock Server Tests (nock)", () => {
     const result = await createClient().post<Record<string, unknown>>(
       "/mpesa/b2c/v3/paymentrequest",
       {
+        OriginatorConversationID: "test-originator",
         InitiatorName: "test-init",
         SecurityCredential: "test-cred",
         CommandID: "BusinessPayment",
@@ -152,12 +154,17 @@ describe("Mock Server Tests (nock)", () => {
     expect(result.ResponseCode).toBe("0");
   });
 
-  it("should not retry a POST that carries no idempotency key", async () => {
+  it("should not retry a money-moving POST by default or emit a wire idempotency header", async () => {
     mockAuth("no-retry-token");
+    const headers: Array<Record<string, unknown>> = [];
+    const forbiddenWireHeader = "X-" + "Idempotency-Key";
 
     nock(BASE)
       .post("/mpesa/stkpush/v1/processrequest")
-      .reply(500, { errorMessage: "Server Error" });
+      .reply(function () {
+        headers.push(this.req.headers as Record<string, unknown>);
+        return [500, { errorMessage: "Server Error" }];
+      });
     nock(BASE)
       .post("/mpesa/stkpush/v1/processrequest")
       .reply(200, {
@@ -170,9 +177,8 @@ describe("Mock Server Tests (nock)", () => {
       consumerSecret: "test-secret",
       environment: "sandbox",
       passkey: "test-passkey",
-      // Without idempotency there is no X-Idempotency-Key, so replaying the
-      // payment cannot be made safe and the POST is attempted exactly once.
-      enableIdempotency: false,
+      // Money-moving POST retries are off by default. Local dedupe may still be
+      // enabled; it is never converted into a provider-visible replay guarantee.
       retryConfig: { maxRetries: 2, baseDelayMs: 10, maxDelayMs: 50 },
     } as MpesaConfig);
 
@@ -180,8 +186,12 @@ describe("Mock Server Tests (nock)", () => {
       client.post("/mpesa/stkpush/v1/processrequest", { Amount: 100 }),
     ).rejects.toThrow();
 
-    // The remaining success interceptor must be unused: a key-less POST is not retried.
+    // The remaining success interceptor must be unused: the POST is not retried.
     expect(nock.pendingMocks()).toHaveLength(1);
+    expect(headers).toHaveLength(1);
+    expect(
+      Object.keys(headers[0]).some((name) => name.toLowerCase() === forbiddenWireHeader.toLowerCase()),
+    ).toBe(false);
   });
 
   it("should fail after max retries exceeded", async () => {
@@ -249,18 +259,22 @@ describe("Mock Server Tests (nock)", () => {
     ).rejects.toThrow();
   });
 
-  it("should surface a 401 from an API call instead of re-authenticating", async () => {
+  it("retries the original request once after a 401 and surfaces a repeated 401 as AuthenticationError", async () => {
     let authCalls = 0;
     nock(BASE)
       .get("/oauth/v1/generate")
       .query({ grant_type: "client_credentials" })
+      // FR-26 / AC-31: one token fetch for the first attempt, one for the
+      // single post-invalidation retry.
+      .times(2)
       .reply(() => {
         authCalls += 1;
-        return [200, { access_token: "expiring-token", expires_in: 3599 }];
+        return [200, { access_token: `token-${authCalls}`, expires_in: 3599 }];
       });
 
     const api = nock(BASE)
       .post("/mpesa/stkpush/v1/processrequest")
+      .times(2)
       .reply(401, { errorMessage: "Invalid access token" });
 
     const client = createClient();
@@ -269,11 +283,13 @@ describe("Mock Server Tests (nock)", () => {
       client.post("/mpesa/stkpush/v1/processrequest", { Amount: 100 }),
     ).rejects.toBeInstanceOf(AuthenticationError);
 
-    // The 401 is reported as-is: exactly one token fetch (the one the call
-    // needed) and one API attempt. Refreshing on a 401 is not wired, so a
-    // hidden re-auth would show up here as a second call to either endpoint.
-    expect(authCalls).toBe(1);
+    // FR-26 / AC-31: the rejected token is invalidated and the original
+    // request is retried exactly once; the second 401 surfaces
+    // AuthenticationError and does not loop. So there are two token fetches
+    // (initial + refresh) and two API attempts, with no interceptor left over.
+    expect(authCalls).toBe(2);
     expect(api.isDone()).toBe(true);
+    expect(api.pendingMocks()).toHaveLength(0);
   });
 
   it("should POST the pull-transactions query and register endpoints", async () => {

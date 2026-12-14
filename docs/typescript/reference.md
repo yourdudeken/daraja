@@ -30,6 +30,7 @@ mpesa.dynamicQR                  // DynamicQRService
 mpesa.businessGoods              // BusinessGoodsService
 mpesa.queryOrgInfo               // QueryOrgInfoService
 mpesa.imsi                       // IMSIService
+mpesa.imsiV2                     // IMSIV2Service
 mpesa.iot                        // IoTSIMService
 mpesa.b2Pochi                    // B2PochiService
 mpesa.lipaNaBonga               // LipaNaBongaService
@@ -58,6 +59,8 @@ mpesa.stkPush.initiate(req)      // STK Push request
 mpesa.stkPush.query(req)         // Query STK status
 STKPushService.parseCallback(payload)  // static method -> STKCallbackResult
 ```
+
+Both methods validate `Password`/`Timestamp` before HTTP. With a configured `passkey`, leaving both empty generates and validates them; otherwise supply both explicitly. Invalid values throw `ValidationError` with field-only messages.
 
 ### C2BService
 
@@ -122,7 +125,16 @@ mpesa.queryOrgInfo.query(req)
 ### IMSIService
 
 ```typescript
-mpesa.imsi.query(req)
+mpesa.imsi.query(req)    // V1 age/swap lookup at /imsi/v1/checkATI
+```
+
+### IMSIV2Service
+
+Repository-derived hashed-only IMSI lookup. Distinct from `IMSIService`; it calls
+`/imsi-lookup/v1/checkATI` and returns `{ hashedImsi }` only.
+
+```typescript
+mpesa.imsiV2.query(req)
 ```
 
 ### IoTSIMService
@@ -279,8 +291,14 @@ interface MpesaConfig {
   initiatorName?: string;
   initiatorPassword?: string;
   securityCredential?: string;
+  verifyWebhookSignature?: boolean;          // internal policy toggle, default true
+  webhookSecret?: string;                    // explicit internal policy secret
+  webhookHeader?: string;                    // explicit check-value header name
+  webhookAlgorithm?: string;                 // e.g. "hmac-sha256"
   timeout?: number;                          // milliseconds, default 30000
   retryConfig?: RetryConfig;                 // { maxRetries, baseDelayMs, maxDelayMs }
+  retryMoneyMovingPosts?: boolean;           // default false; B2C-only opt-in
+  retryAllowlist?: { operations?: readonly string[] }; // only "B2C" is accepted
   circuitBreakerConfig?: CircuitBreakerConfig;
   rateLimiterConfig?: RateLimiterConfig;
   enableIdempotency?: boolean;
@@ -293,6 +311,19 @@ interface MpesaConfig {
   redisUrl?: string;
 }
 ```
+
+For B2C, reversal, transaction status, and account balance, `Initiator` (or
+`InitiatorName` for B2C) and `SecurityCredential` are resolved from request
+values first, then resolved config; a missing or whitespace-only value in both
+places fails before HTTP with a field-only `ValidationError`. A configured
+`initiatorPassword` is still converted once at client construction into the
+resolved `securityCredential`.
+
+Money-moving `POST`s are attempted once by default. The opt-in above is valid
+only when the caller supplies a non-empty merchant-generated
+`OriginatorConversationID`; no undocumented idempotency header is emitted or
+treated as a replay guarantee. Local dedupe remains available through
+`idempotencyStore`.
 
 ---
 
@@ -309,7 +340,7 @@ From `daraja-sdk-ts`:
 | `APIConnectionError` | | Connection failure |
 | `RateLimitError` | `retryAfter?` | 429 responses |
 | `MpesaAPIError` | `errorCode?` | Non-success HTTP status |
-| `WebhookVerificationError` | | Signature mismatch |
+| `WebhookVerificationError` | | Callback authenticity check rejected before dispatch |
 
 Function: `isMpesaError(error): error is MpesaError` -- type guard.
 
@@ -342,9 +373,19 @@ webhooks.createC2BValidationResponse(accept);
 // Verify signature
 webhooks.verifySignature(payload, signature, secret);
 
-// Dispatch a pre-built event object
-webhooks.handleEvent(event);
+// Verify the effective internal policy over raw bytes and a check value
+webhooks.verifyWebhookRequest({ rawBody, checkValue });
+
+// Direct dispatch requires a verification context while verification is enabled
+await webhooks.handleEvent(event, { rawBody, checkValue });
+// Already-admitted events (e.g. durable retries) use dispatchVerifiedEvent
+await webhooks.dispatchVerifiedEvent(event);
 ```
+
+`WebhookManager` options are `{ passkey?, secret?, header?, algorithm?, verifySignature? }`.
+Verification defaults to enabled; a complete policy requires an explicit secret,
+header, and supported algorithm (`hmac-sha256`). Missing policy values reject
+with `WebhookVerificationError` before any handler runs.
 
 Also exports:
 - `createWebhookManager(options?)` -- factory returning a `WebhookManager`
@@ -401,8 +442,10 @@ app.use(createExpressMiddleware({
   webhookManager,
   path: "/mpesa/webhook",       // optional
   healthPath: "/mpesa/health",  // optional
-  verifySignature: true,        // optional
-  secret: "SHARED_SECRET",      // required whenever verification is on
+  verifySignature: true,        // optional; verification is on by default
+  secret: "SHARED_SECRET",      // explicit internal policy value
+  header: "x-internal-callback-check", // explicit check-value header
+  algorithm: "hmac-sha256",     // supported internal algorithm identifier
   mpesaClient,                  // optional; enables GET /health
 }));
 
@@ -412,31 +455,33 @@ fastify.register(createFastifyPlugin({
   path: "/mpesa/webhook",
   verifySignature: true,
   secret: "SHARED_SECRET",
+  header: "x-internal-callback-check",
+  algorithm: "hmac-sha256",
   mpesaClient,
 }));
 ```
 
-When `mpesaClient` is provided, a `GET <healthPath>` (default `/mpesa/health`) endpoint returns health JSON (checks token acquisition). Both middleware parse callbacks and route them to the `webhookManager` (`handleEvent`).
+When `mpesaClient` is provided, a `GET <healthPath>` (default `/mpesa/health`) endpoint returns health JSON (checks token acquisition). Both middleware parse callbacks and route admitted events to the `webhookManager` through `dispatchVerifiedEvent()`; direct `handleEvent()` remains the verification gate for public callback ingress.
 
-### Webhook signature verification
+### Webhook authenticity verification
 
-Signature verification is **on** when any of the following is true, and **never
-silently skipped**:
+Authenticity verification is an **internal SDK policy**, not a provider-native
+signature contract. It is **on by default** and is never silently skipped. An
+explicit `verifySignature: false` is the only opt-out.
 
-- `verifySignature: true` is passed to the middleware;
-- the `webhookManager` was constructed with `{ verifySignature: true }` (its
-  configured secret is used automatically, so a fully-configured manager cannot
-  be bypassed by default middleware options);
-- a `secret` is passed to the middleware.
+Middleware uses the `secret`, `header`, and `algorithm` supplied at the boundary,
+falling back to the `webhookManager`'s configured policy. A supported policy is
+`hmac-sha256` over the exact raw request bytes with a check value read from the
+configured header. If secret, header, algorithm, raw body, or check value is
+missing or the check value does not match, middleware returns `401` and runs zero
+handlers. Direct `webhookManager.handleEvent(event)` calls reject with
+`WebhookVerificationError` while verification is enabled; already-admitted
+events (for example, durable retries) use `dispatchVerifiedEvent(event)`.
 
-If verification is on but no secret is available (neither on the options nor on
-the manager), construction **throws**. Pass `verifySignature: false` to
-explicitly opt out.
-
-Verification is computed over the **raw request bytes**. Express and Fastify do
-not expose them by default: without a `rawBody`, every webhook is rejected with
-`401 Raw request body unavailable for signature verification`. Capture the raw
-body when wiring the JSON parser:
+Pass `verifyWebhookSignature`, `webhookSecret`, `webhookHeader`, and
+`webhookAlgorithm` in `MpesaConfig` to configure the shared manager. Express and
+Fastify do not expose raw bytes by default: without a `rawBody`, every webhook is
+rejected with `401`. Capture the raw body when wiring the JSON parser:
 
 ```typescript
 // Express
@@ -461,9 +506,9 @@ fastify.addContentTypeParser(
 
 > **Migration note:** the middleware previously fell back to
 > `JSON.stringify(req.body)` when `rawBody` was absent. That re-serialization
-> cannot reproduce the provider's signature, so it has been removed in favour of
-> failing closed. If your webhooks previously verified successfully without a
-> raw body, add the capture hook above.
+> cannot reproduce a check value computed over the original bytes, so it has
+> been removed in favour of failing closed. If your webhooks previously
+> verified successfully without a raw body, add the capture hook above.
 
 
 ---
@@ -503,7 +548,7 @@ mpesa <command> [options]
 | `transaction-status` | Query transaction status |
 | `account-balance` | Query account balance |
 
-Common flags: `--env sandbox|production`, `--consumer-key`, `--consumer-secret`, plus command-specific options (`--shortcode`, `--passkey`, `--phone`, `--amount`, `--checkout-id`, `--callback`, `--reference`, `--description`, `--transaction-id`, `--initiator`, `--credential`, `--identifier-type`, `--timeout`, `--result`).
+Common flags: `--env sandbox|production`, `--consumer-key`, `--consumer-secret`, plus command-specific options (`--shortcode`, `--passkey`, `--password`, `--timestamp`, `--phone`, `--amount`, `--checkout-id`, `--callback`, `--reference`, `--description`, `--transaction-id`, `--initiator`, `--credential`, `--identifier-type`, `--timeout`, `--result`). For `stk-push` and `stk-query`, `--passkey` is optional when both `--password` and `--timestamp` are supplied; the two explicit values are validated before any token or STK HTTP request. STK validation errors include `errorType: "ValidationError"` in CLI JSON output and name fields only. Non-validation failures emit a static `error: "Request failed"` plus `errorType` and, when available, `requestId`; provider response-body text is not copied into CLI JSON.
 
 ---
 

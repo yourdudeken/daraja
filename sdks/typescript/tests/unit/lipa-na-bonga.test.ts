@@ -22,9 +22,9 @@ function createFakeClient() {
     getEndpoint: (name: string) => {
       switch (name) {
         case "LIPA_NA_BONGA_CALCULATE":
-          return "/v1/lipa/na/bonga/calculate-points";
+          return "/lipa/na/bonga/v2/api/v2/calculator/amount";
         case "LIPA_NA_BONGA_REDEEM":
-          return "/v1/lipa/na/bonga/redeem-paybill";
+          return "/lipa/na/bonga/v2/api/v1/merchant-redemptions/initiate";
         default:
           return "";
       }
@@ -41,7 +41,7 @@ describe("LipaNaBongaService", () => {
 
       await service.calculate({ points: "40" });
 
-      expect(post).toHaveBeenCalledWith("/v1/lipa/na/bonga/calculate-points", {
+      expect(post).toHaveBeenCalledWith("/lipa/na/bonga/v2/api/v2/calculator/amount", {
         points: "40",
       });
     });
@@ -62,7 +62,10 @@ describe("LipaNaBongaService", () => {
 
       await service.redeem(request);
 
-      expect(post).toHaveBeenCalledWith("/v1/lipa/na/bonga/redeem-paybill", request);
+      expect(post).toHaveBeenCalledWith(
+        "/lipa/na/bonga/v2/api/v1/merchant-redemptions/initiate",
+        request,
+      );
     });
   });
 });

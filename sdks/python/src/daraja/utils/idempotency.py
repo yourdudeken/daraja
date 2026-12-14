@@ -67,6 +67,7 @@ READ_STYLE_OPERATIONS = frozenset(
         "BILL_MANAGER_RECONCILIATION",
         "DYNAMIC_QR",
         "IMSI",
+        "IMSI_V2",
         "IOT_ACTIVATION_TRENDS",
         "IOT_ALL_MESSAGES",
         "IOT_ALLSIMS",

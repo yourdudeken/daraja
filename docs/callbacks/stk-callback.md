@@ -83,14 +83,39 @@ const parsed = mpesa.webhooks.parseSTKCallback(rawBody);
 
 The `on` method accepts a `WebhookEvent["type"]` string and a `WebhookHandler` callback `(event: WebhookEvent) => unknown | Promise<unknown>`. The static `STKPushService.parseCallback` and the manager's `parseSTKCallback` both return an `STKCallbackResult`.
 
-## Signature Verification
+## Callback authenticity
 
-All SDKs verify the `x-mpesa-signature` HMAC-SHA256 header against the raw body using your webhook secret:
+Callback authenticity is an **internal SDK policy**, not a claim about a
+Safaricom-native signature scheme. Verification is enabled by default. Configure
+the secret, check-value header, and algorithm explicitly; the SDK never assumes a
+canonical header name or algorithm.
 
 ```python
 # Python
-manager.verify_signature(payload_body, signature_header, secret)
-
-# TypeScript
-mpesa.webhooks.verifySignature(payloadBody, signatureHeader, secret)
+manager = WebhookManager(
+    secret=SHARED_SECRET,
+    header="x-internal-callback-check",
+    algorithm="hmac-sha256",
+)
+raw_body = request.get_data(as_text=True)
+check_value = request.headers.get("x-internal-callback-check", "")
+manager.emit("stk:callback", payload, WebhookVerificationContext(raw_body, check_value))
 ```
+
+```typescript
+// TypeScript
+const mpesa = new Mpesa({
+  consumerKey,
+  consumerSecret,
+  webhookSecret: SHARED_SECRET,
+  webhookHeader: "x-internal-callback-check",
+  webhookAlgorithm: "hmac-sha256",
+});
+```
+
+Middleware reads the configured header from the request and verifies the check
+value over the exact raw bytes. A missing policy value, missing raw body or check
+value, unsupported algorithm, or mismatch rejects with `401` before any handler
+runs. Direct `emit`/`handleEvent` calls without a verification context are
+rejected while verification is enabled; use the low-level
+`verify_signature` / `verifySignature` helpers only for explicit checks.

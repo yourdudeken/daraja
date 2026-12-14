@@ -27,6 +27,8 @@ set -a; source .env; set +a
 python examples/python/stk_push.py
 ```
 
+Note: `Password` and `Timestamp` are auto-generated from the configured passkey and validated before HTTP; explicit values are also validated and may be used without a passkey.
+
 ## Webhook Handler
 
 ```python

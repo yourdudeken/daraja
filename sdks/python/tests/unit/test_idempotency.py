@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import threading
 import time
 from typing import Any
@@ -13,6 +14,7 @@ import respx
 
 from daraja.client import Mpesa
 from daraja.client.async_client import AsyncMpesa
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.exceptions import MpesaAPIError
 from daraja.utils.idempotency import (
     READ_STYLE_OPERATIONS,
@@ -20,7 +22,7 @@ from daraja.utils.idempotency import (
     generate_idempotency_key,
 )
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 STK_PATH = "/mpesa/stkpush/v1/processrequest"
 BALANCE_PATH = "/mpesa/accountbalance/v1/query"
 
@@ -72,6 +74,12 @@ def _mock_auth(router: respx.Router, token: str = "test-token") -> None:
         f"{BASE_URL}/oauth/v1/generate",
         params={"grant_type": "client_credentials"},
     ).respond(200, json={"access_token": token, "expires_in": 3599})
+
+
+def _stk_password(timestamp: str) -> str:
+    """Build a valid explicit password from the fixture passkey."""
+    raw = f"{STK_REQUEST['BusinessShortCode']}test-passkey{timestamp}"
+    return base64.b64encode(raw.encode()).decode()
 
 
 def _mock_slow_push(router: respx.Router) -> respx.Route:
@@ -185,7 +193,11 @@ class TestSyncIdempotency:
                 barrier.wait(timeout=5)
                 results.append(
                     client.stk_push(
-                        {**STK_REQUEST, "Timestamp": timestamp, "Password": f"pw-{timestamp}"}
+                        {
+                            **STK_REQUEST,
+                            "Timestamp": timestamp,
+                            "Password": _stk_password(timestamp),
+                        }
                     )
                 )
             except BaseException as exc:  # noqa: BLE001 - asserted below
@@ -214,8 +226,20 @@ class TestSyncIdempotency:
         route = respx.post(f"{BASE_URL}{STK_PATH}").respond(200, json=_STK_RESPONSE)
         client = make_client(enable_idempotency=True, idempotency_store=InMemoryIdempotencyStore())
         try:
-            first = client.stk_push({**STK_REQUEST, "Timestamp": "20240101010101"})
-            second = client.stk_push({**STK_REQUEST, "Timestamp": "20240202020202"})
+            first = client.stk_push(
+                {
+                    **STK_REQUEST,
+                    "Timestamp": "20240101010101",
+                    "Password": _stk_password("20240101010101"),
+                }
+            )
+            second = client.stk_push(
+                {
+                    **STK_REQUEST,
+                    "Timestamp": "20240202020202",
+                    "Password": _stk_password("20240202020202"),
+                }
+            )
 
             assert first == second
             assert route.call_count == 1
@@ -306,8 +330,20 @@ async def test_async_concurrent_identical_submissions_are_sent_once():
     client = make_async_client(enable_idempotency=True, idempotency_store=store)
     try:
         first, second = await asyncio.gather(
-            client.stk_push({**STK_REQUEST, "Timestamp": "20240101010101", "Password": "pw-one"}),
-            client.stk_push({**STK_REQUEST, "Timestamp": "20240202020202", "Password": "pw-two"}),
+            client.stk_push(
+                {
+                    **STK_REQUEST,
+                    "Timestamp": "20240101010101",
+                    "Password": _stk_password("20240101010101"),
+                }
+            ),
+            client.stk_push(
+                {
+                    **STK_REQUEST,
+                    "Timestamp": "20240202020202",
+                    "Password": _stk_password("20240202020202"),
+                }
+            ),
         )
 
         assert route.call_count == 1

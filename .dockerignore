@@ -1,0 +1,23 @@
+# The mcp image is built with the repository root as the build context
+# (`.github/workflows/release.yml` uses `context: .` and
+# `mcp/docker-compose.yml` uses `context: ..`). Docker only reads
+# `.dockerignore` from the context root, so `mcp/.dockerignore` is not applied
+# to those builds. Keep the context small and avoid uploading local-only state
+# (e.g. `.git` and `docs/daraja/auth.json`) to the Docker daemon.
+#
+# mcp/Dockerfile only COPYs explicit files under `sdks/typescript` and `mcp`,
+# so excluding the paths below cannot remove anything the build needs.
+.git
+.gitignore
+**/node_modules
+**/dist
+**/coverage
+**/.vitest
+docs
+specs
+plans
+*.log
+**/*.log
+.env
+**/.env
+**/.env.*

@@ -14,6 +14,10 @@ import {
   readSchemaVersion,
 } from "../../src/webhooks/persistent-queue.js";
 
+// POSIX mode bits are not enforced on Windows; CI still exercises these checks
+// on Linux, where the permission contract is meaningful.
+const posixIt = it.skipIf(process.platform === "win32");
+
 /** Swap `process.platform` for the duration of a test (restored by the caller). */
 function setPlatformForTest(platform: string): void {
   Object.defineProperty(process, "platform", { value: platform, configurable: true });
@@ -103,7 +107,7 @@ describe("PersistentWebhookRetryQueue persistence", () => {
     queue.close();
   });
 
-  it("creates the queue file owner-only", async () => {
+  posixIt("creates the queue file owner-only", async () => {
     const dbPath = join(dir, "queue.db");
     const queue = new PersistentWebhookRetryQueue(frozenManager(), { dbPath });
     await queue.init();
@@ -112,7 +116,7 @@ describe("PersistentWebhookRetryQueue persistence", () => {
     queue.close();
   });
 
-  it("tightens a queue file an earlier release created world-readable", async () => {
+  posixIt("tightens a queue file an earlier release created world-readable", async () => {
     const dbPath = join(dir, "queue.db");
     await writeUnversionedDatabase(dbPath);
     fs.chmodSync(dbPath, 0o644);
@@ -290,7 +294,7 @@ describe("PersistentWebhookRetryQueue persistence", () => {
     }
   });
 
-  it("creates the default queue directory owner-only", async () => {
+  posixIt("creates the default queue directory owner-only", async () => {
     const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
     const originalXdg = process.env.XDG_DATA_HOME;
     try {

@@ -1,6 +1,18 @@
 import { trace, type Attributes, Span as OTelSpan, SpanStatusCode } from "@opentelemetry/api";
 import { VERSION } from "../environment.js";
 import type { Logger, TelemetrySpan, Tracer } from "../types/index.js";
+import { redact, scrubSecrets } from "./redaction.js";
+
+function sanitizedException(error: unknown): { name: string; message: string; stack?: string } {
+  if (error instanceof Error) {
+    return {
+      name: error.name,
+      message: scrubSecrets(error.message),
+      ...(error.stack ? { stack: scrubSecrets(error.stack) } : {}),
+    };
+  }
+  return { name: "Error", message: scrubSecrets(String(error)) };
+}
 
 export class NoopSpan implements TelemetrySpan {
   end(): void {}
@@ -24,20 +36,23 @@ class OTelTelemetrySpan implements TelemetrySpan {
   }
 
   setAttribute(key: string, value: string | number | boolean): void {
-    this.span.setAttribute(key, value);
+    this.span.setAttribute(key, redact(value, key) as string | number | boolean);
   }
 
   addEvent(name: string, attributes?: Record<string, unknown>): void {
-    this.span.addEvent(name, attributes as Attributes);
+    this.span.addEvent(name, redact(attributes ?? {}) as Attributes);
   }
 
   recordException(error: unknown): void {
-    this.span.recordException(error as { message: string });
+    this.span.recordException(sanitizedException(error));
   }
 
   setStatus(code: string, message?: string): void {
     if (code === "error") {
-      this.span.setStatus({ code: SpanStatusCode.ERROR, message });
+      this.span.setStatus({
+        code: SpanStatusCode.ERROR,
+        message: message === undefined ? undefined : scrubSecrets(message),
+      });
     } else {
       this.span.setStatus({ code: SpanStatusCode.OK });
     }
@@ -53,7 +68,7 @@ export class OpenTelemetryTracer implements Tracer {
 
   startSpan(name: string, attributes?: Record<string, string>): TelemetrySpan {
     const span = this.tracer.startSpan(name, {
-      attributes: attributes as Record<string, string>,
+      attributes: redact(attributes ?? {}) as Record<string, string>,
     });
     return new OTelTelemetrySpan(span);
   }
@@ -75,7 +90,7 @@ export async function withSpan<T>(
     return result;
   } catch (error) {
     span.recordException(error);
-    span.setStatus("error", error instanceof Error ? error.message : String(error));
+    span.setStatus("error", scrubSecrets(error instanceof Error ? error.message : String(error)));
     throw error;
   } finally {
     span.end();
@@ -93,7 +108,7 @@ export async function withSpanSync<T>(
     return fn();
   } catch (error) {
     span.recordException(error);
-    span.setStatus("error", error instanceof Error ? error.message : String(error));
+    span.setStatus("error", scrubSecrets(error instanceof Error ? error.message : String(error)));
     throw error;
   } finally {
     span.end();

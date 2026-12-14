@@ -39,8 +39,7 @@ class TestMaskingProperties:
         masked = mask_sensitive_data(data)
         for key in ("consumerKey", "Password", "SecurityCredential"):
             if key in data:
-                val = str(masked[key])
-                assert "****" in val
+                assert masked[key] == "[REDACTED]"
 
 
 class TestIdempotencyKeyProperties:

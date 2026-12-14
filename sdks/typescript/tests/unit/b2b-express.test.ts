@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { B2BExpressService } from "../../src/services/b2b-express.js";
+import { ValidationError } from "../../src/errors/index.js";
 import type { B2BExpressCallbackPayload } from "../../src/types/index.js";
 
 describe("B2BExpressService", () => {
@@ -43,6 +44,47 @@ describe("B2BExpressService", () => {
       expect(result.success).toBe(false);
       expect(result.resultCode).toBe("4001");
       expect(result.paymentReference).toBe("MAndbubry3hi");
+    });
+
+    it.each([
+      ["0", true],
+      [0, true],
+      ["1", false],
+      [1, false],
+      ["4001", false],
+    ] as const)("normalizes scalar resultCode %s", (code, expectedSuccess) => {
+      const result = B2BExpressService.parseCallback({
+        resultCode: code,
+        resultDesc: "synthetic",
+        amount: "1.00",
+        requestId: "synthetic-request",
+      });
+
+      expect(result.success).toBe(expectedSuccess);
+      expect(result.resultCode).toBe(String(code));
+    });
+
+    it.each([
+      [null],
+      [undefined],
+      [[]],
+      [{}],
+      [["0"]],
+    ])("rejects non-scalar resultCode", (code) => {
+      expect(() =>
+        B2BExpressService.parseCallback({
+          resultCode: code,
+          resultDesc: "synthetic",
+          amount: "1.00",
+          requestId: "synthetic-request",
+        }),
+      ).toThrow(ValidationError);
+    });
+
+    it("rejects a non-object payload", () => {
+      expect(() =>
+        B2BExpressService.parseCallback(["0"]),
+      ).toThrow(ValidationError);
     });
   });
 });

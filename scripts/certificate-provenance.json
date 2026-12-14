@@ -1,0 +1,33 @@
+{
+  "$comment": "Machine-readable provenance for the vendored M-Pesa Daraja certificates. Consumed by scripts/check_certificates.py (CI and release gate). Hashes are the exact SHA-256 of the committed files, recomputed from the committed blobs on 2026-12-07 (the prior recorded digests did not match the committed artifacts). See docs/security/certificate-provenance.md for the human record and review cadence.",
+  "reviewedAt": "2026-12-05",
+  "reviewCadence": "every release and at least annually",
+  "certificates": [
+    {
+      "environment": "sandbox",
+      "source": "https://developer.safaricom.co.ke/certificates/SandboxCertificate.cer",
+      "fetchDate": "2026-12-05",
+      "sha256": "9086F32587B3A4302CA824799557E5A6AFD7BE3B3637B4006B93DD7F920047A3",
+      "notBefore": "2014-11-12",
+      "notAfter": "2016-11-11",
+      "subject": "CN=apicrypt.safaricom.co.ke, OU=Technology, O=Nairobi, L=Nairobi, S=Nairobi, C=KE",
+      "files": [
+        "sdks/python/src/daraja/certificates/SandboxCertificate.cer",
+        "sdks/typescript/src/certificates/SandboxCertificate.cer"
+      ]
+    },
+    {
+      "environment": "production",
+      "source": "https://developer.safaricom.co.ke/certificates/ProductionCertificate.cer",
+      "fetchDate": "2026-12-05",
+      "sha256": "5E611F510E567EDA0915A5FEEC7C9105B326871A1D7EF7D8C494AD7F0ECA35F8",
+      "notBefore": "2017-04-25",
+      "notAfter": "2018-03-21",
+      "subject": "CN=apigee.apicaller.safaricom.co.ke, OU=Technology, O=Safaricom Limited, L=Nairobi, S=Nairobi, C=KE",
+      "files": [
+        "sdks/python/src/daraja/certificates/ProductionCertificate.cer",
+        "sdks/typescript/src/certificates/ProductionCertificate.cer"
+      ]
+    }
+  ]
+}

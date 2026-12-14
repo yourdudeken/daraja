@@ -6,9 +6,18 @@ from typing import TypeVar
 
 from daraja.exceptions import (
     AuthenticationError,
+    CircuitBreakerOpenError,
     MpesaError,
     ValidationError,
 )
+
+__all__ = [
+    "CircuitState",
+    "CircuitBreaker",
+    "CircuitBreakerConfig",
+    "CircuitBreakerOpenError",
+    "is_transient_failure",
+]
 
 T = TypeVar("T")
 
@@ -112,10 +121,6 @@ class CircuitBreaker:
         self._state = CircuitState.CLOSED
         self._failure_count = 0
         self._success_count = 0
-
-
-class CircuitBreakerOpenError(Exception):
-    pass
 
 
 class CircuitBreakerConfig:

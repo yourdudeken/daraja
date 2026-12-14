@@ -436,7 +436,7 @@ def test_17_imsi():
 
 
 IOT_VPN_GROUP = os.environ.get("MPESA_IOT_VPN_GROUP", "1-555162310488_VPN")
-IOT_USERNAME = os.environ.get("MPESA_IOT_USERNAME", "darajasandbox@safaricom.co.ke")
+IOT_USERNAME = os.environ.get("MPESA_IOT_USERNAME", "sandbox-iot-user@example.invalid")
 
 
 def test_18_iot():

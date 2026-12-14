@@ -257,7 +257,8 @@ await mpesa.iot.sendSingleMessage({
 - All IoT endpoints use `POST` with JSON bodies.
 - Responses are nested `{ header: {...}, body: {...} }` — the Python SDK returns raw `dict` for IoT sub-operations (not typed models for body), while TypeScript and Go use fully typed response structs.
 - The `startAtInde` field name is a typo in the upstream API — all SDKs preserve it as-is for compatibility.
-- The `manage()` method on the Python `IoTSIMService` and corresponding top-level `iot_manage()` on `Mpesa` use the legacy IoTSIMRequest/IoTSIMResponse models (separate from the portal sub-operations above).
+- The `manage()` method on the Python `IoTSIMService` and corresponding top-level `iot_manage()` on `Mpesa` use the legacy IoTSIMRequest/IoTSIMResponse models (separate from the portal sub-operations above). `IOT_MANAGE` is Python/legacy parity nomenclature only (`D-06`, `AC-22`); it is not an official v3 SIM Portal operation and is not exposed as an MCP tool.
+- The MCP `iot_sim` tool is sandbox-only under `D-06`. It exposes typed schemas only for the canonical TypeScript SDK request types already present in this repository and does not infer fields from partial documentation. It is absent from every production tool list; production go-live remains gated on canonical evidence.
 - Message operations return paginated results. Use `pageNo`/`pageSize` to navigate.
 - Sandbox test data (from the Daraja docs): `vpnGroup` `1-555162310488_VPN`, username `darajasandbox@safaricom.co.ke`. The doc's short msisdns (`0110100606`) do not work directly — use the full IoT subscriber msisdn (e.g. `300001823878`) returned by List All SIMs. Both SDK integration tests chain this automatically and accept overrides via `MPESA_IOT_VPN_GROUP` / `MPESA_IOT_USERNAME`.
 - The lifecycle response body uses capital-`D` `Desc` in the sandbox (the doc sample shows lowercase `desc`) — the TypeScript type accepts both.

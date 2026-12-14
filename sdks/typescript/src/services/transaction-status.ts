@@ -1,5 +1,6 @@
 import { MpesaApiClient } from "../client/client.js";
 import { ValidationError } from "../errors/index.js";
+import { asCallbackObject, assertResponseContract, resolveInitiatorSecurityValues } from "../utils/index.js";
 import type {
   TransactionStatusRequest,
   TransactionStatusResponse,
@@ -10,17 +11,41 @@ export class TransactionStatusService {
   constructor(private readonly client: MpesaApiClient) {}
 
   async query(request: TransactionStatusRequest): Promise<TransactionStatusResponse> {
-    if (!request.TransactionID && !request.OriginalConversationID) {
+    const hasTransactionId =
+      typeof request.TransactionID === "string" &&
+      request.TransactionID.trim().length > 0;
+    const hasOriginalConversationId =
+      typeof request.OriginalConversationID === "string" &&
+      request.OriginalConversationID.trim().length > 0;
+    if (!hasTransactionId && !hasOriginalConversationId) {
       throw new ValidationError(
         "Either TransactionID or OriginalConversationID is required",
       );
     }
+    if (hasTransactionId && hasOriginalConversationId) {
+      throw new ValidationError(
+        "Provide exactly one of TransactionID or OriginalConversationID, not both",
+      );
+    }
     const config = this.client.getConfig();
+    const credentials = resolveInitiatorSecurityValues(
+      request.Initiator,
+      request.SecurityCredential,
+      config,
+    );
     const payload: TransactionStatusRequest = {
       ...request,
-      SecurityCredential: request.SecurityCredential || config.securityCredential,
-      Initiator: request.Initiator || config.initiatorName,
+      SecurityCredential: credentials.securityCredential,
+      Initiator: credentials.initiator,
     };
+    // AC-16: exactly one identifier reaches the wire; a blank or absent
+    // identifier is omitted rather than serialized as an empty string.
+    if (!hasTransactionId) {
+      delete payload.TransactionID;
+    }
+    if (!hasOriginalConversationId) {
+      delete payload.OriginalConversationID;
+    }
     return this.client.post<TransactionStatusResponse>(
       this.client.getEndpoint("TRANSACTION_STATUS"),
       payload,
@@ -35,7 +60,16 @@ export class TransactionStatusService {
     amount?: string;
     receiptNumber?: string;
   } {
-    const result = payload.Result;
+    const body = asCallbackObject(payload, "transaction status callback payload");
+    const result = asCallbackObject(
+      body.Result,
+      "transaction status callback Result",
+    ) as unknown as MpesaResult["Result"];
+    assertResponseContract(
+      result as unknown as Record<string, unknown>,
+      "transaction status callback Result",
+      ["ResultType", "ResultCode", "ResultDesc", "OriginatorConversationID", "ConversationID", "TransactionID"],
+    );
     const details: Record<string, string | number> = {};
 
     if (result.ResultParameters?.ResultParameter) {

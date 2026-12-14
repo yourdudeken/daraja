@@ -53,7 +53,7 @@ export const b2cCallbackSuccess: B2CCallbackPayload = {
     ReferenceData: {
       ReferenceItem: {
         Key: "QueueTimeoutURL",
-        Value: "https://internalsandbox.safaricom.co.ke/mpesa/b2cresults/v1/submit",
+        Value: "https://internalsandbox.example.invalid/mpesa/b2cresults/v1/submit",
       },
     },
   },
@@ -80,7 +80,7 @@ export const accountBalanceResult: MpesaResult = {
     ReferenceData: {
       ReferenceItem: {
         Key: "QueueTimeoutURL",
-        Value: "https://internalsandbox.safaricom.co.ke/mpesa/abresults/v1/submit",
+        Value: "https://internalsandbox.example.invalid/mpesa/abresults/v1/submit",
       },
     },
   },

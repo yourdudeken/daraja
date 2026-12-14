@@ -27,7 +27,7 @@ set -a; source .env; set +a
 npx tsx examples/typescript/stk_push.ts
 ```
 
-Note: `Password` and `Timestamp` are auto-generated from the configured passkey; if you supply them explicitly they are respected.
+Note: `Password` and `Timestamp` are auto-generated from the configured passkey and validated before HTTP; explicit values are also validated and may be used without a passkey.
 
 ## Webhook Handler
 
@@ -50,4 +50,12 @@ The same operations are available from the command line (see the [TypeScript Ref
 mpesa token --consumer-key YOUR_KEY --consumer-secret YOUR_SECRET
 mpesa stk-push --consumer-key YOUR_KEY --consumer-secret YOUR_SECRET \
   --shortcode 174379 --passkey YOUR_PASSKEY --phone 254708374149 --amount 1
+```
+
+Without a configured passkey, pass both explicit STK values instead; they fail closed before HTTP if either is missing or inconsistent:
+
+```bash
+mpesa stk-push --consumer-key YOUR_KEY --consumer-secret YOUR_SECRET \
+  --shortcode 174379 --password BASE64_PASSWORD --timestamp 20260101093000 \
+  --phone 254708374149 --amount 1
 ```

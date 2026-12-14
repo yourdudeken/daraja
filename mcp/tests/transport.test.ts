@@ -57,15 +57,65 @@ describe("createHttpTransport", () => {
     expect(typeof app).toBe("function");
   });
 
-  it("serves /api/v1/health publicly with zero active sessions", async () => {
+  it("serves /api/v1/health publicly with the canonical schema", async () => {
     const app = createHttpTransport(mockServerFactory, { port: 0, host: "127.0.0.1", ...AUTH_OPTIONS });
     const { server, port } = await listen(app);
     try {
       const res = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ status: "ok", activeSessions: 0 });
+      const body = await res.json();
+      expect(body).toMatchObject({
+        status: "healthy",
+        tokenOk: true,
+        environment: "sandbox",
+        runtime: { name: "mcp", version: expect.any(String) },
+      });
+      expect(typeof body.checkedAt).toBe("string");
+      expect(Object.keys(body).sort()).toEqual([
+        "checkedAt",
+        "environment",
+        "runtime",
+        "status",
+        "tokenOk",
+      ]);
     } finally {
       server.close();
+    }
+  });
+
+  it("reports degraded 503 when the token probe fails and healthy 200 when it succeeds", async () => {
+    const degraded = createHttpTransport(mockServerFactory, {
+      port: 0,
+      host: "127.0.0.1",
+      environment: "production",
+      tokenProbe: async () => false,
+    });
+    const first = await listen(degraded);
+    try {
+      const res = await fetch(`http://127.0.0.1:${first.port}/api/v1/health`);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({
+        status: "degraded",
+        tokenOk: false,
+        environment: "production",
+        runtime: { name: "mcp" },
+      });
+    } finally {
+      first.server.close();
+    }
+
+    const healthy = createHttpTransport(mockServerFactory, {
+      port: 0,
+      host: "127.0.0.1",
+      environment: "sandbox",
+      tokenProbe: async () => true,
+    });
+    const second = await listen(healthy);
+    try {
+      const res = await fetch(`http://127.0.0.1:${second.port}/api/v1/health`);
+      expect(res.status).toBe(200);
+    } finally {
+      second.server.close();
     }
   });
 
@@ -86,6 +136,88 @@ describe("createHttpTransport", () => {
       // Health remains public.
       expect((await fetch(`http://127.0.0.1:${port}/api/v1/health`)).status).toBe(200);
     } finally {
+      server.close();
+    }
+  });
+
+  it("rejects origins outside the configured allowlist", async () => {
+    const app = createHttpTransport(mockServerFactory, {
+      port: 0,
+      host: "127.0.0.1",
+      ...AUTH_OPTIONS,
+      allowedOrigins: ["https://operator.example"],
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { server, port } = await listen(app);
+    try {
+      const allowed = await initialize(port, authHeaders({ origin: "https://operator.example" }));
+      expect(allowed.res.status).toBe(200);
+      expect(allowed.res.headers.get("x-request-id")).toBeTruthy();
+
+      const denied = await initialize(port, authHeaders({ origin: "https://evil.example" }));
+      expect(denied.res.status).toBe(403);
+      expect((await denied.res.json()).error.message).toContain("origin not allowed");
+
+      const denial = errorSpy.mock.calls
+        .map((call) => {
+          try {
+            return JSON.parse(String(call[0]));
+          } catch {
+            return null;
+          }
+        })
+        .find((entry) => entry?.event === "http.denied" && entry.reason === "origin");
+      expect(denial).toMatchObject({ statusCode: 403, reason: "origin" });
+      expect(denial.requestId).toBeTruthy();
+      expect(JSON.stringify(denial)).not.toContain("evil.example");
+    } finally {
+      errorSpy.mockRestore();
+      server.close();
+    }
+  });
+
+  it("rejects hosts outside the configured allowlist", async () => {
+    // Node's fetch sets Host from the URL, so use two resolvable names for a
+    // single loopback listener instead of trying to override the header.
+    const probe = http.createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", () => resolve()));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    const app = createHttpTransport(mockServerFactory, {
+      port,
+      host: "127.0.0.1",
+      ...AUTH_OPTIONS,
+      allowedHosts: [`127.0.0.1:${port}`],
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", () => resolve()));
+    try {
+      const allowed = await initialize(port, authHeaders());
+      expect(allowed.res.status).toBe(200);
+
+      const denied = await fetch(`http://localhost:${port}/api/v1/mcp`, {
+        method: "POST",
+        headers: authHeaders(JSON_HEADERS),
+        body: INITIALIZE_BODY,
+      });
+      expect(denied.status).toBe(403);
+      expect((await denied.json()).error.message).toContain("host not allowed");
+
+      const denial = errorSpy.mock.calls
+        .map((call) => {
+          try {
+            return JSON.parse(String(call[0]));
+          } catch {
+            return null;
+          }
+        })
+        .find((entry) => entry?.event === "http.denied" && entry.reason === "host");
+      expect(denial).toMatchObject({ statusCode: 403, reason: "host" });
+      expect(JSON.stringify(denial)).not.toContain("evil.example");
+    } finally {
+      errorSpy.mockRestore();
       server.close();
     }
   });
@@ -231,7 +363,7 @@ describe("createHttpTransport", () => {
       expect(results.filter((r) => r.res.status === 503)).toHaveLength(2);
 
       const health = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
-      expect((await health.json()).activeSessions).toBe(2);
+      expect(health.status).toBe(200);
     } finally {
       server.close();
     }
@@ -316,7 +448,7 @@ describe("createHttpTransport", () => {
       expect(logged).toBeTruthy();
       expect(logged.method).toBe("GET");
       expect(logged.statusCode).toBe(200);
-      expect(logged.durationMs).toEqual(expect.any(Number));
+      expect(logged.durationMs).toBeGreaterThan(0);
     } finally {
       errorSpy.mockRestore();
       server.close();
@@ -339,7 +471,9 @@ describe("createHttpTransport", () => {
       expect(tools.tools.length).toBeGreaterThan(0);
       expect(tools.tools.map((t) => t.name)).toContain("stk_push");
       const health = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
-      expect((await health.json()).activeSessions).toBe(1);
+      const healthBody = await health.json();
+      expect(health.status).toBe(200);
+      expect(healthBody.runtime.name).toBe("mcp");
     } finally {
       await client.close().catch(() => {});
       server.close();

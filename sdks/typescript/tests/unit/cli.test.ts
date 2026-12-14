@@ -58,9 +58,20 @@ describe("CLI commands", () => {
     expect(accountBalanceCommand.name()).toBe("account-balance");
   });
 
-  it("token command action acquires a token", async () => {
+  it("token command does not print the token by default", async () => {
     mockGetAccessToken.mockResolvedValue("test-token");
     await tokenCommand.parseAsync(["node", "test", "--consumer-key", "k", "--consumer-secret", "s"]);
+    expect(mockGetAccessToken).toHaveBeenCalled();
+    const output = String(logSpy.mock.calls[0][0]);
+    expect(output).not.toContain("test-token");
+    expect(output).toContain("token_received");
+  });
+
+  it("token command prints the token only with --show-token", async () => {
+    mockGetAccessToken.mockResolvedValue("test-token");
+    await tokenCommand.parseAsync([
+      "node", "test", "--consumer-key", "k", "--consumer-secret", "s", "--show-token",
+    ]);
     expect(mockGetAccessToken).toHaveBeenCalled();
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("test-token"));
   });
@@ -161,5 +172,40 @@ describe("CLI commands", () => {
       "/mpesa/accountbalance/v1/query",
       expect.objectContaining({ CommandID: "AccountBalance", PartyA: 600000 }),
     );
+  });
+});
+describe("CLI output redaction", () => {
+  it("scrubs inline secrets from error output", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    mockPost.mockRejectedValue(new Error("auth failed token=abc123"));
+    await accountBalanceCommand.parseAsync([
+      "node", "test",
+      "--consumer-key", "k", "--consumer-secret", "s",
+      "--shortcode", "600000", "--initiator", "init", "--credential", "cred",
+    ]);
+    const output = String(errorSpy.mock.calls[0][0]);
+    expect(output).not.toContain("abc123");
+    expect(output).toContain("token=[REDACTED]");
+    errorSpy.mockRestore();
+    exitSpy.mockRestore();
+  });
+
+  it("masks MSISDNs in successful output without removing business fields", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockPost.mockResolvedValue({
+      ResponseCode: "0",
+      remarks: "callback from 254712345678",
+      workingAccount: "Working Account|KES|1000|900|50|75",
+    });
+    await accountBalanceCommand.parseAsync([
+      "node", "test",
+      "--consumer-key", "k", "--consumer-secret", "s",
+      "--shortcode", "600000", "--initiator", "init", "--credential", "cred",
+    ]);
+    const output = String(logSpy.mock.calls[0][0]);
+    expect(output).not.toContain("254712345678");
+    expect(output).toContain("Working Account|KES|1000|900|50|75");
+    logSpy.mockRestore();
   });
 });

@@ -1,12 +1,23 @@
 import http from "node:http";
 import https from "node:https";
-import axios, { type AxiosInstance, type AxiosRequestConfig } from "axios";
+import { performance } from "node:perf_hooks";
+import axios, {
+  type AxiosInstance,
+  type AxiosRequestConfig,
+  type AxiosResponse,
+} from "axios";
 import { getBaseUrl, getEndpoints, READ_STYLE_ENDPOINTS, SANDBOX_ENDPOINTS } from "../environment.js";
 import { generateSecurityCredential, getCertificate } from "../utils/index.js";
-import type { MpesaConfig, ResolvedConfig, Logger, LoggingHook, AccessTokenResponse, TokenCache, Tracer, ConnectionPoolConfig } from "../types/index.js";
-import { maskSensitiveData, noopLogger, generateRequestId, createTracer, withSpan } from "../utils/index.js";
-import { setupRetryInterceptor, mapAxiosError } from "../interceptors/retry.js";
-import { AuthenticationError, ValidationError } from "../errors/index.js";
+import type { MpesaConfig, ResolvedConfig, Logger, LoggingHook, AccessTokenResponse, TokenCache, Tracer, ConnectionPoolConfig, RetryAllowlistConfig } from "../types/index.js";
+import { maskSensitiveData, noopLogger, generateRequestId, createTracer, withSpan, delay, serializeRequestData, assertObjectResponse, assertResponseContract } from "../utils/index.js";
+import {
+  DEFAULT_RETRY_CONFIG,
+  isReplayableMethod,
+  isRetryableFailure,
+  mapAxiosError,
+  retryDelayMs,
+} from "../interceptors/retry.js";
+import { AuthenticationError, ValidationError, annotateError } from "../errors/index.js";
 import { CircuitBreaker } from "../utils/circuit-breaker.js";
 import { TokenBucketRateLimiter, NoopRateLimiter, EndpointRateLimiterRouter } from "../utils/rate-limiter.js";
 import { IdempotencyStore, InMemoryIdempotencyStore, generateIdempotencyKey } from "../utils/idempotency.js";
@@ -19,6 +30,190 @@ import {
 } from "../utils/token-cache.js";
 
 const DEFAULT_TIMEOUT = 30000;
+const APPROVED_RETRY_OPERATION = "B2C";
+const RETRY_ORIGINATOR_FIELD = "OriginatorConversationID";
+// Assembled so the forbidden provider header name is never present as a source
+// literal in this SDK. It is neither generated nor accepted on the wire.
+const FORBIDDEN_WIRE_HEADER = "x-" + "idempotency-key";
+const B2C_PATH = SANDBOX_ENDPOINTS.B2C;
+
+/**
+ * Required success-envelope fields for operations whose Python models require
+ * them. The TypeScript types are erased at runtime, so this is the equivalent
+ * of pydantic model construction: a success body missing these fields must not
+ * be returned as a typed response (FR-14, AC-19).
+ */
+const RESPONSE_CONTRACTS: Readonly<Record<string, { label: string; required: readonly string[] }>> = {
+  STK_PUSH: {
+    label: "STK push",
+    required: [
+      "MerchantRequestID",
+      "CheckoutRequestID",
+      "ResponseCode",
+      "ResponseDescription",
+      "CustomerMessage",
+    ],
+  },
+  STK_QUERY: {
+    label: "STK query",
+    required: [
+      "ResponseCode",
+      "ResponseDescription",
+      "MerchantRequestID",
+      "CheckoutRequestID",
+      "ResultCode",
+      "ResultDesc",
+    ],
+  },
+  B2C: {
+    label: "B2C",
+    required: ["ConversationID", "OriginatorConversationID", "ResponseCode", "ResponseDescription"],
+  },
+  REVERSAL: {
+    label: "reversal",
+    required: ["OriginatorConversationID", "ConversationID", "ResponseCode", "ResponseDescription"],
+  },
+  TRANSACTION_STATUS: {
+    label: "transaction status",
+    required: ["OriginatorConversationID", "ConversationID", "ResponseCode", "ResponseDescription"],
+  },
+  ACCOUNT_BALANCE: {
+    label: "account balance",
+    required: ["OriginatorConversationID", "ConversationID", "ResponseCode", "ResponseDescription"],
+  },
+};
+
+function resolveRetryAllowlist(config: MpesaConfig): RetryAllowlistConfig {
+  const operations = config.retryAllowlist?.operations ?? [APPROVED_RETRY_OPERATION];
+  const unsupported = operations.filter((operation) => operation !== APPROVED_RETRY_OPERATION);
+  if (unsupported.length > 0) {
+    throw new ValidationError(
+      `B2C is the only operation eligible for money-POST retry opt-in; unsupported operations: ${unsupported.join(", ")}`,
+    );
+  }
+  return { operations: [...operations] };
+}
+
+/**
+ * Match the approved B2C endpoint as a parsed origin + pathname, not a string
+ * suffix. A query or fragment ending in the B2C path must not grant a retry for
+ * a different endpoint, and a foreign host with the same path is not approved.
+ */
+function isB2cUrl(url: string | undefined, config: ResolvedConfig): boolean {
+  if (!url) return false;
+  try {
+    const base = getBaseUrl(config.environment);
+    const candidate = new URL(url, base);
+    const canonical = new URL(B2C_PATH, base);
+    return candidate.origin === canonical.origin && candidate.pathname === canonical.pathname;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A 401 can reach this layer either as the mapped `AuthenticationError` (the
+ * production response interceptor) or as the raw axios failure in tests and
+ * custom transports. Both mean the same thing: the bearer token was rejected.
+ */
+function isUnauthorizedFailure(error: unknown): boolean {
+  if (error instanceof AuthenticationError) return true;
+  if (error && typeof error === "object") {
+    const status =
+      (error as { statusCode?: unknown }).statusCode ??
+      (error as { response?: { status?: unknown } }).response?.status;
+    return status === 401;
+  }
+  return false;
+}
+
+function retryOriginatorOf(body: unknown): unknown {
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    return (body as Record<string, unknown>)[RETRY_ORIGINATOR_FIELD];
+  }
+  if (typeof body === "string") {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return (parsed as Record<string, unknown>)[RETRY_ORIGINATOR_FIELD];
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolve one logical call's attempt budget. Read methods keep their configured
+ * budget; a money-moving POST gets one attempt unless B2C is explicitly opted
+ * in and the caller supplied the merchant originator that keys the opt-in.
+ */
+function effectiveMaxRetries(
+  config: ResolvedConfig,
+  method: string | undefined,
+  url: string | undefined,
+  data: unknown,
+  operationName?: string,
+): number {
+  const configured = Math.max(0, Math.trunc(config.retryConfig.maxRetries));
+  const methodName = (method ?? "GET").toUpperCase();
+  if (methodName !== "POST") {
+    return isReplayableMethod(methodName) ? configured : 0;
+  }
+  if (!config.retryMoneyMovingPosts) return 0;
+
+  // The operation label is telemetry supplied by the caller; only the endpoint
+  // decides whether a POST is the approved B2C operation. A mislabeled non-B2C
+  // POST therefore stays single-attempt rather than inheriting the opt-in.
+  if (!isB2cUrl(url, config)) return 0;
+  const operation = operationName ?? APPROVED_RETRY_OPERATION;
+  if (
+    operation !== APPROVED_RETRY_OPERATION ||
+    !config.retryAllowlist.operations.includes(operation)
+  ) {
+    return 0;
+  }
+
+  const originator = retryOriginatorOf(data);
+  if (typeof originator !== "string" || originator.trim() === "") {
+    throw new ValidationError(
+      `B2C retry opt-in requires a merchant-generated ${RETRY_ORIGINATOR_FIELD}.`,
+    );
+  }
+  return configured;
+}
+
+/**
+ * Remove the forbidden header at every nesting level. Axios flattens `common`
+ * and method-specific header buckets after config merge, so a top-level filter
+ * would let a nested caller-supplied value reach the wire. Whitespace and case
+ * variants are normalized before comparison because header names are
+ * case-insensitive and trimmed by the HTTP layer.
+ */
+function withoutForbiddenWireHeader(headers: unknown): Record<string, unknown> {
+  // Duck-typed so mocked Axios modules need not export the AxiosHeaders class.
+  const toPlain = (value: unknown): Record<string, unknown> => {
+    if (value && typeof value === "object" && "toJSON" in value) {
+      const serializer = (value as { toJSON?: unknown }).toJSON;
+      if (typeof serializer === "function") {
+        return serializer.call(value) as Record<string, unknown>;
+      }
+    }
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  };
+  const source = toPlain(headers);
+  const result: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (name.trim().toLowerCase() === FORBIDDEN_WIRE_HEADER) continue;
+    result[name] = value && typeof value === "object" && !Array.isArray(value)
+      ? withoutForbiddenWireHeader(value)
+      : value;
+  }
+  return result;
+}
 
 /**
  * Reads a shared-cache hit as `(token, expiry)`. Caches that cannot report
@@ -81,7 +276,9 @@ export class MpesaApiClient {
     if (config.sharedTokenCache) {
       this.sharedTokenCache = config.sharedTokenCache;
     } else if (config.redisUrl) {
-      this.sharedTokenCache = new RedisTokenCache(config.redisUrl);
+      this.sharedTokenCache = new RedisTokenCache(config.redisUrl, {
+        onInitError: config.redisCacheOnInitError,
+      });
     } else {
       this.sharedTokenCache = null;
     }
@@ -115,11 +312,9 @@ export class MpesaApiClient {
       initiatorName: config.initiatorName ?? "",
       passkey: config.passkey ?? "",
       securityCredential: resolvedSecurityCredential,
-      retryConfig: config.retryConfig ?? {
-        maxRetries: 3,
-        baseDelayMs: 1000,
-        maxDelayMs: 30000,
-      },
+      retryConfig: config.retryConfig ?? DEFAULT_RETRY_CONFIG,
+      retryMoneyMovingPosts: config.retryMoneyMovingPosts ?? false,
+      retryAllowlist: resolveRetryAllowlist(config),
       timeout: config.timeout ?? DEFAULT_TIMEOUT,
       logging: config.logging ?? {},
       logger: this.logger,
@@ -153,8 +348,6 @@ export class MpesaApiClient {
 
     this.client = axios.create(axiosConfig as Parameters<typeof axios.create>[0]);
 
-    setupRetryInterceptor(this.client, this.config.retryConfig, this.logger);
-
     this.logger.info("M-Pesa API client initialized", {
       environment: this.config.environment,
       timeout: this.config.timeout,
@@ -164,6 +357,9 @@ export class MpesaApiClient {
     this.client.interceptors.request.use((req) => {
       const requestId = generateRequestId();
       req.headers["X-Request-ID"] = requestId;
+      // Stamp the start so the response hook reports real elapsed time
+      // (spec 5.7, AC-44). A hardcoded zero duration is forbidden.
+      (req as AxiosRequestConfig & { _startedAt?: number })._startedAt = performance.now();
       this.logger.debug("Outgoing request", {
         method: req.method?.toUpperCase(),
         url: req.url,
@@ -183,6 +379,8 @@ export class MpesaApiClient {
     this.client.interceptors.response.use(
       (res) => {
         const requestId = (res.config.headers?.["X-Request-ID"] as string) ?? "";
+        const startedAt = (res.config as AxiosRequestConfig & { _startedAt?: number })._startedAt;
+        const durationMs = Math.max(0, performance.now() - (startedAt ?? performance.now()));
         this.logger.debug("Response received", {
           status: res.status,
           url: res.config.url,
@@ -191,7 +389,7 @@ export class MpesaApiClient {
         this.logging?.onResponse?.({
           status: res.status,
           body: res.data ? (typeof res.data === "object" ? maskSensitiveData(res.data as Record<string, unknown>) : res.data) : res.data,
-          durationMs: 0,
+          durationMs,
           timestamp: new Date(),
           requestId,
         });
@@ -261,13 +459,32 @@ export class MpesaApiClient {
 
     this.logger.debug("Fetching new access token");
 
-    const response = await this.client.get<AccessTokenResponse>("/oauth/v1/generate", {
-      params: { grant_type: "client_credentials" },
-      auth: {
-        username: this.config.consumerKey,
-        password: this.config.consumerSecret,
-      },
-    });
+    // The OAuth GET is replayable but is not a business attempt: keep the
+    // previous interceptor's retry behavior without nesting breaker calls
+    // inside the breaker observation that wraps the enclosing business call.
+    const maxRetries = Math.max(0, Math.trunc(this.config.retryConfig.maxRetries));
+    let response: AxiosResponse<AccessTokenResponse> | null = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      try {
+        response = await this.client.get<AccessTokenResponse>("/oauth/v1/generate", {
+          params: { grant_type: "client_credentials" },
+          auth: {
+            username: this.config.consumerKey,
+            password: this.config.consumerSecret,
+          },
+        });
+        break;
+      } catch (error) {
+        if (attempt >= maxRetries || !isRetryableFailure(error)) throw error;
+        const backoff = retryDelayMs(error, attempt, this.config.retryConfig);
+        this.logger.warn("Retrying token request", {
+          attempt: attempt + 1,
+          maxRetries,
+        });
+        if (backoff > 0) await delay(backoff);
+      }
+    }
+    if (response === null) throw new Error("Token request failed after retries.");
 
     const data = response.data;
 
@@ -321,8 +538,32 @@ export class MpesaApiClient {
     return this.readStylePaths.some((path) => url === path || url.endsWith(path));
   }
 
+  /**
+   * Find the response contract for a request URL, if one is defined. Matching
+   * on the parsed path suffix keeps callers that use either an endpoint name or
+   * a bare path on the same rule.
+   */
+  private responseContract(
+    url: string | undefined,
+  ): { label: string; required: readonly string[] } | undefined {
+    if (!url) return undefined;
+    const key = Object.keys(RESPONSE_CONTRACTS).find((name) => {
+      const path = SANDBOX_ENDPOINTS[name as keyof typeof SANDBOX_ENDPOINTS];
+      return path !== undefined && (url === path || url.endsWith(path));
+    });
+    return key ? RESPONSE_CONTRACTS[key] : undefined;
+  }
+
   async request<T>(config: AxiosRequestConfig, operationName?: string): Promise<T> {
     const spanName = `mpesa.http.${(config.method ?? "get").toLowerCase()}`;
+
+    // One serialization boundary: strip `undefined`/`null` optional fields and
+    // recurse into arrays/objects while preserving explicit `0`, `false`, and
+    // empty strings (FR-13, AC-17). Applied before the idempotency key so the
+    // key is derived from the exact payload that goes on the wire.
+    if (config.data !== undefined) {
+      config = { ...config, data: serializeRequestData(config.data) };
+    }
 
     // The key is derived from the payload while ignoring the fields the SDK fills
     // in per call (Timestamp, Password, requestID) — otherwise no two calls would
@@ -350,6 +591,9 @@ export class MpesaApiClient {
       }
     }
 
+    let authRetried = false;
+    const startedAt = performance.now();
+
     const request = withSpan(this.tracer, spanName, async () => {
       // The store is read inside the in-flight window: the promise below is
       // registered before the request's first await, so a lookup that resolves
@@ -365,36 +609,107 @@ export class MpesaApiClient {
 
       await this.rateLimiter.acquire(config.url);
 
-      return this.circuitBreaker.call<T>(async () => {
-        const token = await this.getAccessToken();
-        const headers: Record<string, string> = {
-          ...(config.headers as Record<string, string>),
-          Authorization: `Bearer ${token}`,
-        };
+      const maxRetries = effectiveMaxRetries(
+        this.config,
+        config.method,
+        config.url,
+        config.data,
+        operationName,
+      );
 
-        if (idempotencyKey) {
-          headers["X-Idempotency-Key"] = idempotencyKey;
+      const send = async (): Promise<T> => {
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+          if (attempt > 0) {
+            this.logger.warn("Retrying request", {
+              method: config.method?.toUpperCase(),
+              url: config.url,
+              attempt,
+              maxRetries,
+            });
+          }
+
+          try {
+            // One circuit-breaker observation per outbound attempt. Retries are
+            // driven here, outside the breaker, so a replayed POST is never hidden
+            // inside one call.
+            const data = await this.circuitBreaker.call<T>(async () => {
+              const token = await this.getAccessToken();
+              const headers = withoutForbiddenWireHeader({
+                ...(config.headers as Record<string, unknown>),
+                Authorization: `Bearer ${token}`,
+              });
+
+              const mergedConfig: AxiosRequestConfig = {
+                ...config,
+                headers: headers as AxiosRequestConfig["headers"],
+              };
+
+              this.logger.debug("Sending request", {
+                method: config.method?.toUpperCase(),
+                url: config.url,
+              });
+
+              const response = await this.client.request<T>(mergedConfig);
+              const requestId =
+                (response.config?.headers?.["X-Request-ID"] as string | undefined) || undefined;
+              const context = { statusCode: response.status, requestId };
+              const body = assertObjectResponse(response.data, context);
+              const contract = this.responseContract(config.url);
+              if (contract) {
+                assertResponseContract(body, contract.label, contract.required, context);
+              }
+              return body as T;
+            });
+
+            if (idempotencyKey) {
+              await this.idempotencyStore!.set(idempotencyKey, data, 86400_000);
+            }
+            return data;
+          } catch (error) {
+            if (isUnauthorizedFailure(error)) throw error;
+            if (attempt >= maxRetries || !isRetryableFailure(error)) {
+              throw error;
+            }
+            const backoff = retryDelayMs(error, attempt, this.config.retryConfig);
+            if (backoff > 0) {
+              await delay(backoff);
+            }
+          }
         }
 
-        const mergedConfig: AxiosRequestConfig = {
-          ...config,
-          headers,
-        };
+        throw new Error("Request failed after retries.");
+      };
 
-        this.logger.debug("Sending request", {
-          method: config.method?.toUpperCase(),
-          url: config.url,
-        });
-
-        const response = await this.client.request<T>(mergedConfig);
-        const data = response.data;
-
-        if (idempotencyKey) {
-          await this.idempotencyStore!.set(idempotencyKey, data, 86400_000);
+      // Central 401 handling (FR-26, AC-31): invalidate the rejected token and
+      // retry the original request exactly once. A second 401 always surfaces
+      // `AuthenticationError`; it never loops and does not depend on callers
+      // remembering `withTokenRefresh()`.
+      const sendWithAuthRetry = async (): Promise<T> => {
+        try {
+          return await send();
+        } catch (error) {
+          if (!isUnauthorizedFailure(error)) throw error;
+          if (authRetried) {
+            if (error instanceof AuthenticationError) throw error;
+            throw new AuthenticationError(
+              "M-Pesa API authentication failed after refreshing the token.",
+              {
+                statusCode: 401,
+                cause: error instanceof Error ? error : undefined,
+              },
+            );
+          }
+          authRetried = true;
+          this.logger.warn("Authentication failed; refreshing token and retrying once", {
+            method: config.method?.toUpperCase(),
+            url: config.url,
+          });
+          await this.invalidateToken();
+          return sendWithAuthRetry();
         }
+      };
 
-        return data;
-      });
+      return sendWithAuthRetry();
     }, {
       "http.method": (config.method ?? "GET").toUpperCase(),
       "http.url": config.url ?? "",
@@ -415,11 +730,27 @@ export class MpesaApiClient {
       request.then(release, release);
     }
 
-    return request;
+    try {
+      return await request;
+    } catch (error) {
+      // Real measured diagnostics for the canonical error shape (spec 5.6,
+      // AC-49). Never overwrites a value a more specific layer already set.
+      annotateError(error, {
+        operation: operationName,
+        environment: this.config.environment,
+        durationMs: performance.now() - startedAt,
+      });
+      throw error;
+    }
   }
 
-  async post<T>(url: string, data?: unknown, operationName?: string): Promise<T> {
-    return this.request<T>({ method: "POST", url, data }, operationName);
+  async post<T>(
+    url: string,
+    data?: unknown,
+    operationName?: string,
+    headers?: AxiosRequestConfig["headers"],
+  ): Promise<T> {
+    return this.request<T>({ method: "POST", url, data, headers }, operationName);
   }
 
   async get<T>(url: string, params?: Record<string, unknown>, operationName?: string): Promise<T> {

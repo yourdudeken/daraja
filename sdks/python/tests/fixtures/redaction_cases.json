@@ -125,6 +125,61 @@
       "name": "non-ascii digits are not an msisdn (ascii-only match, no divergence)",
       "input": { "remarks": "254٧٧٧٧٧٧٧٧٧" },
       "expected": { "remarks": "254٧٧٧٧٧٧٧٧٧" }
+    },
+    {
+      "name": "account number string is redacted",
+      "input": { "accountNumber": "0123456789" },
+      "expected": { "accountNumber": "[REDACTED]" }
+    },
+    {
+      "name": "account_no numeric is redacted",
+      "input": { "account_no": 123456789 },
+      "expected": { "account_no": "[REDACTED]" }
+    },
+    {
+      "name": "email is redacted",
+      "input": { "email": "operator@example.com" },
+      "expected": { "email": "[REDACTED]" }
+    },
+    {
+      "name": "transaction id is redacted",
+      "input": { "transactionId": "QK12ABC34" },
+      "expected": { "transactionId": "[REDACTED]" }
+    },
+    {
+      "name": "mpesa receipt is redacted",
+      "input": { "mpesaReceipt": "RKT1ABC2DEF" },
+      "expected": { "mpesaReceipt": "[REDACTED]" }
+    },
+    {
+      "name": "business shortcode number is redacted",
+      "input": { "BusinessShortCode": 174379 },
+      "expected": { "BusinessShortCode": "[REDACTED]" }
+    },
+    {
+      "name": "paybill string is redacted",
+      "input": { "paybill": "600000" },
+      "expected": { "paybill": "[REDACTED]" }
+    },
+    {
+      "name": "till number is redacted",
+      "input": { "till": 5123456 },
+      "expected": { "till": "[REDACTED]" }
+    },
+    {
+      "name": "merchant string is redacted",
+      "input": { "merchant": "ACME LTD" },
+      "expected": { "merchant": "[REDACTED]" }
+    },
+    {
+      "name": "party identifiers are redacted",
+      "input": { "PartyA": "254712345678", "PartyB": "600000" },
+      "expected": { "PartyA": "2547******78", "PartyB": "[REDACTED]" }
+    },
+    {
+      "name": "organization name is redacted",
+      "input": { "organization": "ACME" },
+      "expected": { "organization": "[REDACTED]" }
     }
   ]
 }

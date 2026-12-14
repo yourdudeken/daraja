@@ -44,9 +44,9 @@ docker run -p 3999:3999 \
   yourdudeken/daraja-mcp
 ```
 
-The MCP server depends on the published `daraja-sdk-ts` package (the exact
-version is pinned in `mcp/package.json`); it self-hosts over stdio or
-Streamable HTTP. See [docs/mcp/](docs/mcp/) for full usage.
+The MCP server consumes the workspace `daraja-sdk-ts` package through a local
+file dependency (`mcp/package.json`); it self-hosts over stdio or Streamable
+HTTP. See [docs/mcp/](docs/mcp/) for full usage.
 
 ## Quick links
 

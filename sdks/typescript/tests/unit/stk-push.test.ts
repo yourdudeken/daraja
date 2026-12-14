@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { ValidationError } from "../../src/errors/index.js";
 import { STKPushService } from "../../src/services/stk-push.js";
 import type { STKCallbackPayload, STKCallbackResult } from "../../src/types/index.js";
 
@@ -117,6 +118,28 @@ describe("STKPushService", () => {
 
       expect(result.success).toBe(true);
       expect(result.amount).toBeUndefined();
+    });
+
+    it("rejects a malformed callback body with a typed validation error", () => {
+      expect(() =>
+        STKPushService.parseCallback({ Body: {} } as unknown as STKCallbackPayload),
+      ).toThrow(ValidationError);
+    });
+
+    it("does not echo callback values in the validation message", () => {
+      const error = (() => {
+        try {
+          STKPushService.parseCallback({
+            Body: { stkCallback: { MerchantRequestID: "secret-customer-value" } },
+          } as unknown as STKCallbackPayload);
+          return undefined;
+        } catch (err) {
+          return err;
+        }
+      })();
+
+      expect(error).toBeInstanceOf(ValidationError);
+      expect((error as Error).message).not.toContain("secret-customer-value");
     });
   });
 });

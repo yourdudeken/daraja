@@ -7,9 +7,36 @@ import {
   WebhookManager,
   createWebhookManager,
 } from "../../src/webhooks/index.js";
+import { WebhookVerificationError } from "../../src/errors/index.js";
 import { WebhookRetryQueue } from "../../src/webhooks/retry.js";
 import { PersistentWebhookRetryQueue } from "../../src/webhooks/persistent-queue.js";
 import type { STKCallbackPayload, B2CCallbackPayload, MpesaResult } from "../../src/types/index.js";
+
+const CHECK_HEADER = "x-internal-callback-check";
+const POLICY = {
+  secret: "synthetic-policy-secret",
+  header: CHECK_HEADER,
+  algorithm: "hmac-sha256",
+};
+
+function unverifiedManager(): WebhookManager {
+  return new WebhookManager({ verifySignature: false });
+}
+
+function verifiedManager(): WebhookManager {
+  return new WebhookManager(POLICY);
+}
+
+function checkContext(rawBody: string, checkValue?: string) {
+  return {
+    rawBody,
+    checkValue:
+      checkValue ?? createHmac("sha256", POLICY.secret).update(rawBody).digest("hex"),
+    secret: POLICY.secret,
+    header: CHECK_HEADER,
+    algorithm: POLICY.algorithm,
+  };
+}
 
 const stkCallbackPayload: STKCallbackPayload = {
   Body: {
@@ -60,7 +87,7 @@ const mpesaResult: MpesaResult = {
 
 describe("WebhookManager", () => {
   it("on registers a handler", async () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const handler = vi.fn();
     manager.on("stk:callback", handler);
     await manager.handleEvent({ type: "stk:callback", payload: stkCallbackPayload });
@@ -68,7 +95,7 @@ describe("WebhookManager", () => {
   });
 
   it("off removes a handler", async () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const handler = vi.fn();
     manager.on("stk:callback", handler);
     manager.off("stk:callback", handler);
@@ -77,7 +104,7 @@ describe("WebhookManager", () => {
   });
 
   it("handleEvent logs and rethrows handler errors", async () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     manager.on("stk:callback", () => Promise.reject(new Error("handler failed")));
     await expect(
@@ -88,64 +115,64 @@ describe("WebhookManager", () => {
   });
 
   it("handleEvent with no handlers does nothing", async () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     await expect(
       manager.handleEvent({ type: "stk:callback", payload: stkCallbackPayload }),
     ).resolves.toBeUndefined();
   });
 
   it("parseSTKCallback parses STK payloads", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const result = manager.parseSTKCallback(stkCallbackPayload);
     expect(result.success).toBe(true);
     expect(result.merchantRequestId).toBe("29115-34620561-1");
   });
 
   it("parseB2CCallback parses B2C payloads", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const result = manager.parseB2CCallback(b2cCallbackPayload);
     expect(result.success).toBe(true);
     expect(result.transactionId).toBe("txn-1");
   });
 
   it("parseB2BCallback parses B2B payloads", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const result = manager.parseB2BCallback(mpesaResult);
     expect(result.success).toBe(true);
   });
 
   it("parseReversalCallback parses reversal payloads", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const result = manager.parseReversalCallback(mpesaResult);
     expect(result.success).toBe(true);
   });
 
   it("parseTransactionStatusCallback parses transaction status payloads", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const result = manager.parseTransactionStatusCallback(mpesaResult);
     expect(result.success).toBe(true);
   });
 
   it("parseAccountBalanceCallback parses account balance payloads", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const result = manager.parseAccountBalanceCallback(mpesaResult);
     expect(result.success).toBe(true);
   });
 
   it("createC2BValidationResponse returns accept response", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const response = manager.createC2BValidationResponse(true);
     expect(response.ResultCode).toBe("0");
   });
 
   it("createC2BValidationResponse returns reject response", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const response = manager.createC2BValidationResponse(false);
     expect(response.ResultCode).not.toBe("0");
   });
 
   it("verifySignature verifies valid HMAC signatures", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const secret = "test-secret";
     const payload = JSON.stringify({ hello: "world" });
     const { createHmac } = require("node:crypto");
@@ -154,7 +181,7 @@ describe("WebhookManager", () => {
   });
 
   it("verifySignature rejects invalid signatures", () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     expect(manager.verifySignature("payload", "invalid-signature", "secret")).toBe(false);
   });
 
@@ -162,16 +189,94 @@ describe("WebhookManager", () => {
     expect(createWebhookManager({ passkey: "pk" })).toBeInstanceOf(WebhookManager);
   });
 
-  it("throws when verification is enabled without a secret", () => {
-    // Previously this silently performed no verification.
-    expect(() => new WebhookManager({ verifySignature: true })).toThrow(/secret/);
-    expect(() => createWebhookManager({ verifySignature: true })).toThrow(/secret/);
+  it("defaults verification on and fails closed without an explicit policy", async () => {
+    const manager = new WebhookManager();
+    const handler = vi.fn();
+    manager.on("stk:callback", handler);
+
+    expect(manager.isVerificationEnabled).toBe(true);
+    expect(manager.hasCompletePolicy).toBe(false);
+    await expect(
+      manager.handleEvent({ type: "stk:callback", payload: stkCallbackPayload }),
+    ).rejects.toBeInstanceOf(WebhookVerificationError);
+    expect(handler).not.toHaveBeenCalled();
   });
 
-  it("enables verification when a secret is provided", () => {
-    const manager = new WebhookManager({ secret: "s", verifySignature: true });
-    expect(manager.isVerificationEnabled).toBe(true);
-    expect(new WebhookManager().isVerificationEnabled).toBe(false);
+  it("requires every explicit policy value", async () => {
+    const partialManagers = [
+      new WebhookManager({ header: POLICY.header, algorithm: POLICY.algorithm }),
+      new WebhookManager({ secret: POLICY.secret, algorithm: POLICY.algorithm }),
+      new WebhookManager({ secret: POLICY.secret, header: POLICY.header }),
+      new WebhookManager({ ...POLICY, algorithm: "unsupported-algorithm" }),
+    ];
+
+    for (const manager of partialManagers) {
+      const handler = vi.fn();
+      manager.on("stk:callback", handler);
+      await expect(
+        manager.handleEvent(
+          { type: "stk:callback", payload: stkCallbackPayload },
+          {
+            rawBody: "{}",
+            checkValue: createHmac("sha256", POLICY.secret).update("{}").digest("hex"),
+          },
+        ),
+      ).rejects.toBeInstanceOf(WebhookVerificationError);
+      expect(handler).not.toHaveBeenCalled();
+    }
+  });
+
+  it("dispatches a correctly typed event for a valid raw body/check value", async () => {
+    const manager = verifiedManager();
+    const handler = vi.fn();
+    manager.on("stk:callback", handler);
+    const rawBody = JSON.stringify(stkCallbackPayload);
+
+    await manager.handleEvent(
+      { type: "stk:callback", payload: stkCallbackPayload },
+      checkContext(rawBody),
+    );
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0].type).toBe("stk:callback");
+  });
+
+  it("rejects every missing or mismatched verification input with zero handlers", async () => {
+    const manager = verifiedManager();
+    const handler = vi.fn();
+    manager.on("stk:callback", handler);
+    const event = { type: "stk:callback", payload: stkCallbackPayload } as const;
+    const rawBody = JSON.stringify(stkCallbackPayload);
+    const valid = checkContext(rawBody);
+
+    const invalidContexts = [
+      { ...valid, rawBody: "" },
+      { ...valid, checkValue: "" },
+      { ...valid, algorithm: "unsupported-algorithm" },
+      { ...valid, checkValue: "deadbeef" },
+      undefined,
+    ];
+
+    for (const context of invalidContexts) {
+      await expect(manager.handleEvent(event, context)).rejects.toBeInstanceOf(
+        WebhookVerificationError,
+      );
+    }
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("allows an explicit opt-out for trusted direct dispatch", async () => {
+    const manager = unverifiedManager();
+    const handler = vi.fn();
+    manager.on("stk:callback", handler);
+    await manager.handleEvent({ type: "stk:callback", payload: stkCallbackPayload });
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("enables verification by default and only disables it explicitly", () => {
+    expect(new WebhookManager().isVerificationEnabled).toBe(true);
+    expect(createWebhookManager({}).isVerificationEnabled).toBe(true);
+    expect(new WebhookManager({ verifySignature: false }).isVerificationEnabled).toBe(false);
   });
 
   it("verifyRawBody fails closed when the raw body is unavailable", () => {
@@ -195,7 +300,7 @@ describe("WebhookManager", () => {
 
 describe("WebhookRetryQueue", () => {
   it("enqueues and delivers events", async () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const handler = vi.fn();
     manager.on("stk:callback", handler);
     const queue = new WebhookRetryQueue(manager);
@@ -205,7 +310,7 @@ describe("WebhookRetryQueue", () => {
   });
 
   it("moves failed deliveries to DLQ after max retries", async () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     manager.on("stk:callback", () => { throw new Error("always fails"); });
     const queue = new WebhookRetryQueue(manager, undefined, 1);
     queue.enqueue("stk:callback", stkCallbackPayload);
@@ -226,7 +331,7 @@ describe("PersistentWebhookRetryQueue", () => {
   });
 
   it("initializes the database and enqueues events", async () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     const handler = vi.fn();
     manager.on("stk:callback", handler);
     const queue = new PersistentWebhookRetryQueue(manager, {
@@ -242,7 +347,7 @@ describe("PersistentWebhookRetryQueue", () => {
   });
 
   it("moves failed deliveries to DLQ", async () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     manager.on("stk:callback", () => { throw new Error("always fails"); });
     const queue = new PersistentWebhookRetryQueue(manager, {
       dbPath: join(dir, "queue.db"),
@@ -256,7 +361,7 @@ describe("PersistentWebhookRetryQueue", () => {
   });
 
   it("re-enqueues failed deliveries below max retries", async () => {
-    const manager = new WebhookManager();
+    const manager = unverifiedManager();
     manager.on("stk:callback", () => { throw new Error("always fails"); });
     const queue = new PersistentWebhookRetryQueue(manager, {
       dbPath: join(dir, "queue.db"),

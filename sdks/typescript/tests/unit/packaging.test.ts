@@ -15,9 +15,9 @@
  *   5. import the **published** entry point in a child Node process and
  *      construct a client with `initiatorPassword`.
  *
- * The final step is the acceptance criterion: constructing a client with
- * `initiatorPassword` must not throw `ENOENT` and must produce a
- * `securityCredential`.
+ * The vendored Daraja certificates are currently expired. The final step
+ * verifies that the packed client finds its certificate and fails with the
+ * documented validation error, rather than a packaging-related `ENOENT`.
  */
 import { describe, it, expect, afterAll } from "vitest";
 import { execFileSync } from "node:child_process";
@@ -112,22 +112,32 @@ const PROBE = `
 import { pathToFileURL } from "node:url";
 const entry = pathToFileURL(${JSON.stringify(join(packageDir, "dist", "index.js"))}).href;
 const sdk = await import(entry);
-const client = new sdk.MpesaApiClient({
-  consumerKey: "test-key",
-  consumerSecret: "test-secret",
-  initiatorPassword: "Safaricom999!*!",
-  environment: "sandbox",
-});
-const config = client.getConfig();
+let credentialError;
+try {
+  new sdk.MpesaApiClient({
+    consumerKey: "test-key",
+    consumerSecret: "test-secret",
+    initiatorPassword: "Safaricom999!*!",
+    environment: "sandbox",
+  });
+} catch (error) {
+  credentialError = {
+    name: error instanceof Error ? error.name : "",
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
 process.stdout.write(
   "__PROBE_RESULT__" + JSON.stringify({
     exportedClient: typeof sdk.MpesaApiClient,
-    securityCredential: config.securityCredential,
+    credentialError,
   }) + "__PROBE_END__",
 );
 `;
 
-function runProbe(): { exportedClient: string; securityCredential: string } {
+function runProbe(): {
+  exportedClient: string;
+  credentialError?: { name: string; message: string };
+} {
   const probePath = join(projectDir, "probe.mjs");
   writeFileSync(probePath, PROBE);
   const stdout = execFileSync("node", [probePath], {
@@ -142,7 +152,7 @@ function runProbe(): { exportedClient: string; securityCredential: string } {
 
 describe.skipIf(!canRun)("published package", () => {
   it(
-    "ships certificates and builds a securityCredential from a packed install",
+    "ships certificates and reports their expiry from a packed install",
     () => {
       buildPackage();
 
@@ -160,9 +170,11 @@ describe.skipIf(!canRun)("published package", () => {
 
       const result = runProbe();
       expect(result.exportedClient).toBe("function");
-      // No ENOENT, and a real RSA-encrypted credential was produced.
-      expect(result.securityCredential).toMatch(/^[A-Za-z0-9+/]+=*$/);
-      expect(result.securityCredential.length).toBeGreaterThan(100);
+      expect(result.credentialError?.name).toBe("ValidationError");
+      expect(result.credentialError?.message).toContain("certificate expired on 2016-11-11");
+      expect(result.credentialError?.message).toContain(
+        "docs/security/certificate-provenance.md",
+      );
     },
     BUILD_TIMEOUT_MS + PACK_TIMEOUT_MS,
   );

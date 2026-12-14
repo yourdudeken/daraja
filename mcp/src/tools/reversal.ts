@@ -1,6 +1,21 @@
-import type { Mpesa } from "daraja-sdk-ts";
+import type { Mpesa, ReversalRequest } from "daraja-sdk-ts";
 import type { Tool } from "./index.js";
-import { assertHttpUrl, assertNonEmptyString, assertNumber } from "./validate.js";
+import {
+  assertHttpUrl,
+  assertInteger,
+  assertNonEmptyString,
+  assertNumber,
+  assertOnlyFields,
+} from "./validate.js";
+
+const INPUT_FIELDS = [
+  "transactionID",
+  "amount",
+  "receiverParty",
+  "resultURL",
+  "queueTimeOutURL",
+  "remarks",
+] as const;
 
 export const reversalTool: Tool = {
   name: "reversal",
@@ -8,20 +23,23 @@ export const reversalTool: Tool = {
   required: ["transactionID", "amount", "receiverParty", "resultURL", "queueTimeOutURL", "remarks"],
   inputSchema: {
     transactionID: { type: "string", description: "The M-Pesa TransactionID to reverse" },
-    amount: { type: "number", description: "Amount to reverse" },
-    receiverParty: { type: "string", description: "Receiver party (shortcode)" },
+    amount: { type: "number", description: "Amount to reverse", minimum: 1 },
+    receiverParty: { type: "string", description: "Receiver party (shortcode)", pattern: "^\\d+$" },
     resultURL: { type: "string", description: "URL for result callback" },
     queueTimeOutURL: { type: "string", description: "URL for timeout callback" },
     remarks: { type: "string", description: "Transaction remarks" },
   },
-  handler: async (input, client) => {
-    return client.reversal.reverse({
+  handler: async (input, client: Mpesa) => {
+    assertOnlyFields(input, INPUT_FIELDS);
+    const request: ReversalRequest = {
+      CommandID: "TransactionReversal",
       TransactionID: assertNonEmptyString(input.transactionID, "transactionID"),
       Amount: assertNumber(input.amount, "amount", { min: 1 }),
-      ReceiverParty: assertNonEmptyString(input.receiverParty, "receiverParty"),
+      ReceiverParty: assertInteger(input.receiverParty, "receiverParty", { min: 1 }),
       ResultURL: assertHttpUrl(input.resultURL, "resultURL"),
       QueueTimeOutURL: assertHttpUrl(input.queueTimeOutURL, "queueTimeOutURL"),
       Remarks: assertNonEmptyString(input.remarks, "remarks"),
-    } as never);
+    };
+    return client.reversal.reverse(request);
   },
 };

@@ -1,3 +1,5 @@
+import { redact, scrubSecrets } from "./redaction.js";
+
 export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR";
 
 const LOG_LEVELS: Record<LogLevel, number> = {
@@ -32,12 +34,14 @@ export class StructuredLogger {
     const entry: Record<string, unknown> = {
       timestamp: new Date().toISOString(),
       level,
-      message: msg,
+      message: scrubSecrets(msg),
       service: this.service,
     };
 
     if (meta && Object.keys(meta).length > 0) {
-      entry.metadata = meta;
+      // Metadata is untrusted (request/response bodies, error context) and is
+      // redacted with the shared policy before serialization (FR-18, NFR-03).
+      entry.metadata = redact(meta);
     }
 
     const output = this.pretty ? JSON.stringify(entry, null, 2) : JSON.stringify(entry);

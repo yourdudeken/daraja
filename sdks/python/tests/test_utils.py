@@ -1,6 +1,9 @@
 import base64
 import os
 
+import pytest
+
+from daraja.exceptions import ValidationError
 from daraja.utils import (
     calculate_backoff,
     format_phone_number,
@@ -11,6 +14,33 @@ from daraja.utils import (
     is_phone_number_valid,
     mask_sensitive_data,
 )
+
+
+def _write_valid_certificate(tmp_path):
+    """Create a short-lived, currently-valid self-signed certificate for tests."""
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test.local")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=365))
+        .sign(key, hashes.SHA256())
+    )
+    path = tmp_path / "valid.cer"
+    path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    return str(path)
 
 
 class TestUtils:
@@ -31,7 +61,10 @@ class TestUtils:
             "otherField": "visible",
         }
         masked = mask_sensitive_data(data)
-        assert masked["consumerKey"].endswith("****")
+        # Shared redaction policy (C6.3): secret subtrees are fully removed,
+        # not partially masked, and non-secret fields remain visible.
+        assert masked["consumerKey"] == "[REDACTED]"
+        assert masked["Password"] == "[REDACTED]"
         assert masked["otherField"] == "visible"
 
     def test_is_phone_number_valid(self):
@@ -63,22 +96,27 @@ class TestSecurityCredential:
         assert get_cert_path("PRODUCTION").endswith("ProductionCertificate.cer")
         assert get_cert_path("Sandbox").endswith("SandboxCertificate.cer")
 
-    def test_generate_security_credential_returns_string(self):
-        cert_path = get_cert_path("sandbox")
+    def test_generate_security_credential_returns_string(self, tmp_path):
+        cert_path = _write_valid_certificate(tmp_path)
         result = generate_security_credential("Safaricom123!!", cert_path)
         assert isinstance(result, str)
         assert len(result) > 0
         decoded = base64.b64decode(result)
         assert len(decoded) > 0
 
-    def test_generate_security_credential_differs_for_diff_passwords(self):
-        cert_path = get_cert_path("sandbox")
+    def test_generate_security_credential_differs_for_diff_passwords(self, tmp_path):
+        cert_path = _write_valid_certificate(tmp_path)
         r1 = generate_security_credential("pass1", cert_path)
         r2 = generate_security_credential("pass2", cert_path)
         assert r1 != r2
 
-    def test_generate_security_credential_production_cert(self):
-        cert_path = get_cert_path("production")
-        result = generate_security_credential("Safaricom123!!", cert_path)
-        assert isinstance(result, str)
-        assert len(result) > 0
+    def test_expired_vendored_certificates_fail_fast(self):
+        # FR-23/AC-28: the bundled certificates are expired, so credential
+        # generation must fail with an actionable message instead of emitting a
+        # silently unusable SecurityCredential.
+        for environment in ("sandbox", "production"):
+            with pytest.raises(ValidationError) as excinfo:
+                generate_security_credential("Safaricom123!!", get_cert_path(environment))
+            message = str(excinfo.value)
+            assert "expired" in message
+            assert "docs/security/certificate-provenance.md" in message

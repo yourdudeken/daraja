@@ -431,6 +431,7 @@ class TestEncryptedTokenStore:
         with pytest.raises(InvalidTag):
             decryptor.update(bytes.fromhex(rewritten["token"])) + decryptor.finalize()
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
     def test_migration_keeps_a_v1_backup(self, tmp_path):
         file_path = tmp_path / "token.json"
         expires_at = datetime.now() + timedelta(hours=1)
@@ -473,6 +474,7 @@ class TestEncryptedTokenStore:
         assert file_path.read_text() == original
         assert not (tmp_path / "token.json.v1.bak").exists()
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
     def test_save_creates_the_file_owner_only_without_chmod(self, tmp_path, monkeypatch):
         # The file must be owner-only from creation; needing a follow-up chmod is
         # what left a window where a permissive umask made it readable.
@@ -567,25 +569,25 @@ class TestEndpointRateLimiterRouter:
         )
         router = EndpointRateLimiterRouter(config)
         # The override applies regardless of the environment host in the URL.
-        assert router.try_acquire("https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest")
-        assert router.try_acquire("https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest")
+        assert router.try_acquire("https://api.example.invalid/mpesa/stkpush/v1/processrequest")
+        assert router.try_acquire("https://sandbox.example.invalid/mpesa/stkpush/v1/processrequest")
         # Unmatched endpoints still fall through to the small default bucket.
-        assert router.try_acquire("https://api.safaricom.co.ke/other") is True
-        assert router.try_acquire("https://api.safaricom.co.ke/other") is False
+        assert router.try_acquire("https://api.example.invalid/other") is True
+        assert router.try_acquire("https://api.example.invalid/other") is False
 
     def test_host_qualified_override_is_scoped_to_its_origin(self):
         config = RateLimiterConfig(
             tokens_per_second=1,
             burst_size=1,
             endpoint_overrides={
-                "api.safaricom.co.ke/mpesa/stkpush": {"tokens_per_second": 10, "burst_size": 10},
+                "api.example.invalid/mpesa/stkpush": {"tokens_per_second": 10, "burst_size": 10},
             },
         )
         router = EndpointRateLimiterRouter(config)
-        assert router.try_acquire("https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest")
-        assert router.try_acquire("https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest")
+        assert router.try_acquire("https://api.example.invalid/mpesa/stkpush/v1/processrequest")
+        assert router.try_acquire("https://api.example.invalid/mpesa/stkpush/v1/processrequest")
         # A different origin with the same path uses the default bucket.
-        sandbox_url = "https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/request"
+        sandbox_url = "https://sandbox.example.invalid/mpesa/stkpush/v1/request"
         assert router.try_acquire(sandbox_url) is True
         assert router.try_acquire(sandbox_url) is False
 
@@ -599,11 +601,11 @@ class TestEndpointRateLimiterRouter:
         )
         router = EndpointRateLimiterRouter(config)
         # The sibling STK Push Query endpoint must not inherit the STK Push override.
-        query_url = "https://api.safaricom.co.ke/mpesa/stkpushquery/v1/query"
+        query_url = "https://api.example.invalid/mpesa/stkpushquery/v1/query"
         assert router.try_acquire(query_url) is True
         assert router.try_acquire(query_url) is False
         # The STK Push path itself still uses the override's larger bucket.
-        push_url = "https://api.safaricom.co.ke/mpesa/stkpush/v1/processrequest"
+        push_url = "https://api.example.invalid/mpesa/stkpush/v1/processrequest"
         assert router.try_acquire(push_url) is True
         assert router.try_acquire(push_url) is True
 

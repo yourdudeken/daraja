@@ -50,6 +50,8 @@ const ENV_KEYS = [
   "MCP_TRUST_PROXY",
   "MCP_READONLY_MODE",
   "MCP_ALLOWED_TOOLS",
+  "MCP_DRY_RUN",
+  "MCP_CONFIRMATION_TOKEN",
 ];
 
 describe("index entry point", () => {
@@ -98,6 +100,7 @@ describe("index entry point", () => {
     process.env.MCP_MAX_SESSIONS = "7";
     process.env.MCP_SESSION_IDLE_TIMEOUT_MS = "2000";
     process.env.MCP_TRUST_PROXY = "1";
+    process.env.MCP_CONFIRMATION_TOKEN = "operator-issued-token";
 
     await import("../src/index.js");
     expect(transportInstances).toHaveLength(0);
@@ -114,8 +117,20 @@ describe("index entry point", () => {
         maxSessions: 7,
         sessionIdleTimeoutMs: 2000,
         trustProxy: 1,
+        environment: "production",
       }),
     );
+  });
+
+  it("fails fast in production http mode without dry-run or a confirmation token", async () => {
+    process.env.MPESA_CONSUMER_KEY = "key";
+    process.env.MPESA_CONSUMER_SECRET = "secret";
+    process.env.MPESA_ENVIRONMENT = "production";
+    process.env.DARAJA_MCP_MODE = "http";
+    process.env.MCP_AUTH_TOKEN = "test-token";
+
+    await expect(import("../src/index.js")).rejects.toThrow("MCP_CONFIRMATION_TOKEN");
+    expect(transportMock.startHttpTransport).not.toHaveBeenCalled();
   });
 
   it("starts in http mode without credentials when auth is disabled", async () => {

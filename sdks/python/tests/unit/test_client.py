@@ -10,17 +10,19 @@ import pytest
 import respx
 
 from daraja import Mpesa
+from daraja.environment import SANDBOX_BASE_URL
 from daraja.exceptions import (
     APIConnectionError,
     AuthenticationError,
     MpesaAPIError,
     RateLimitError,
     TimeoutError,
+    ValidationError,
 )
 from daraja.utils.idempotency import InMemoryIdempotencyStore
 from daraja.utils.token_cache import InMemorySharedTokenCache
 
-BASE_URL = "https://sandbox.safaricom.co.ke"
+BASE_URL = SANDBOX_BASE_URL
 
 _BIZ_RESPONSE = {
     "OriginatorConversationID": "oci-1",
@@ -46,10 +48,35 @@ def make_client(**overrides) -> Mpesa:
         "passkey": "test-passkey",
         "initiator_name": "test-initiator",
         "security_credential": "test-cred",
+        "bill_manager_app_key": "test-bill-app-key",
         "retry_config": {"max_retries": 1},
     }
     config.update(overrides)
     return Mpesa(config)
+
+
+def test_webhook_policy_is_wired_from_config():
+    client = make_client(
+        verify_webhook_signature=True,
+        webhook_secret="synthetic-policy-secret",
+        webhook_header="x-internal-callback-check",
+        webhook_algorithm="hmac-sha256",
+    )
+    try:
+        assert client.webhooks.verification_enabled is True
+        assert client.webhooks.has_complete_policy is True
+        assert client.webhooks.check_value_header == "x-internal-callback-check"
+    finally:
+        client.close()
+
+
+def test_default_webhook_manager_is_fail_closed():
+    client = make_client()
+    try:
+        assert client.webhooks.verification_enabled is True
+        assert client.webhooks.has_complete_policy is False
+    finally:
+        client.close()
 
 
 def _mock_auth(router: respx.Router, token: str = "test-token") -> None:
@@ -82,11 +109,14 @@ class TestTokenManager:
     def test_shared_cache_hit_respects_entry_expiry(self):
         """A hit carries its own remaining lifetime, not an assumed 5 minutes."""
         cache = InMemorySharedTokenCache()
-        cache.set("mpesa:token:sandbox:test-key", "cached-token", 0.05)
+        cache.set("mpesa:token:sandbox:test-key", "cached-token", 30)
         client = make_client(shared_token_cache=cache)
         try:
             assert client.get_access_token() == "cached-token"
-            time.sleep(0.1)
+            # Expire both copies deterministically instead of racing a
+            # sub-second TTL against client construction time.
+            client._token_manager._expires_at = 0.0
+            cache.set("mpesa:token:sandbox:test-key", "cached-token", -1)
             with respx.mock:
                 _mock_auth(respx)
                 assert client.get_access_token() == "test-token"
@@ -212,7 +242,7 @@ class TestRequestPipeline:
             client.close()
 
     @respx.mock
-    def test_retryable_status_code_retries(self):
+    def test_money_post_transient_status_is_not_retried_by_default(self):
         _mock_auth(respx)
         route = respx.post(f"{BASE_URL}/mpesa/stkpush/v1/processrequest")
         route.side_effect = [
@@ -221,19 +251,19 @@ class TestRequestPipeline:
         ]
         client = make_client()
         try:
-            result = client.stk_push({
-                "BusinessShortCode": 174379,
-                "TransactionType": "CustomerPayBillOnline",
-                "Amount": 1,
-                "PartyA": 254708374149,
-                "PartyB": 174379,
-                "PhoneNumber": 254708374149,
-                "CallBackURL": "https://example.com/cb",
-                "AccountReference": "ref",
-                "TransactionDesc": "desc",
-            })
-            assert result.ResponseCode == "0"
-            assert route.call_count == 2
+            with pytest.raises(MpesaAPIError):
+                client.stk_push({
+                    "BusinessShortCode": 174379,
+                    "TransactionType": "CustomerPayBillOnline",
+                    "Amount": 1,
+                    "PartyA": 254708374149,
+                    "PartyB": 174379,
+                    "PhoneNumber": 254708374149,
+                    "CallBackURL": "https://example.com/cb",
+                    "AccountReference": "ref",
+                    "TransactionDesc": "desc",
+                })
+            assert route.call_count == 1
         finally:
             client.close()
 
@@ -567,6 +597,18 @@ class TestWrapperMethods:
         result = client.imsi_query({"customerNumber": "254708374149"})
         assert result.imsi == "639002000000000"
 
+    def test_imsi_v2_query_uses_distinct_endpoint(self, client, monkeypatch):
+        calls = []
+
+        def fake_post(key, data):
+            calls.append(key)
+            return {"hashedImsi": "SYNTHETIC_HASHED_IMSI_VALUE"}
+
+        monkeypatch.setattr(client, "_post", fake_post)
+        result = client.imsi_v2_query({"customerNumber": "254708374149"})
+        assert result.hashedImsi == "SYNTHETIC_HASHED_IMSI_VALUE"
+        assert calls == ["IMSI_V2"]
+
     def test_iot_manage(self, client, monkeypatch):
         monkeypatch.setattr(client, "_post", lambda k, d: {
             "ResponseCode": "0", "ResponseDescription": "ok",
@@ -640,7 +682,9 @@ class TestWrapperMethods:
         assert result.responseCode == "0"
 
     def test_bill_manager(self, client, monkeypatch):
-        monkeypatch.setattr(client, "_post", lambda k, d: {"resmsg": "ok", "rescode": "0"})
+        monkeypatch.setattr(
+            client, "_post", lambda k, d, headers=None: {"resmsg": "ok", "rescode": "0"}
+        )
         result = client.bill_manager({"shortcode": "600984"})
         assert result.rescode == "0"
 
@@ -793,3 +837,72 @@ class TestLifecycle:
             assert isinstance(client._rate_limiter, TokenBucketRateLimiter)
         finally:
             client.close()
+
+
+class TestParseFailureTaxonomy:
+    """FR-14, AC-18, AC-19: parse/model failures stay inside the SDK taxonomy."""
+
+    @respx.mock
+    def test_malformed_json_is_a_wrapped_api_error_without_body(self):
+        _mock_auth(respx)
+        respx.post(f"{BASE_URL}/mpesa/b2c/v3/paymentrequest").respond(
+            200, text="{not-json"
+        )
+        client = make_client()
+        try:
+            with pytest.raises(MpesaAPIError, match="Malformed JSON") as exc_info:
+                client.b2c({
+                    "OriginatorConversationID": "600997_Test_32et3241ed8yu",
+                    "CommandID": "SalaryPayment", "Amount": 100,
+                    "PartyA": 600984, "PartyB": 254708374149,
+                    "Remarks": "salary", "QueueTimeOutURL": "https://e.com/to",
+                    "ResultURL": "https://e.com/r",
+                })
+        finally:
+            client.close()
+        err = exc_info.value
+        assert err.request_id
+        assert err.raw_response is None
+        assert "{not-json" not in str(err)
+
+    @respx.mock
+    def test_non_object_json_is_rejected(self):
+        _mock_auth(respx)
+        respx.post(f"{BASE_URL}/mpesa/b2c/v3/paymentrequest").respond(
+            200, json=["unexpected"]
+        )
+        client = make_client()
+        try:
+            with pytest.raises(MpesaAPIError, match="non-object"):
+                client.b2c({
+                    "OriginatorConversationID": "600997_Test_32et3241ed8yu",
+                    "CommandID": "SalaryPayment", "Amount": 100,
+                    "PartyA": 600984, "PartyB": 254708374149,
+                    "Remarks": "salary", "QueueTimeOutURL": "https://e.com/to",
+                    "ResultURL": "https://e.com/r",
+                })
+        finally:
+            client.close()
+
+    @respx.mock
+    def test_structurally_invalid_success_payload_is_rejected(self):
+        _mock_auth(respx)
+        # Structurally valid JSON, but missing every required B2C response field.
+        respx.post(f"{BASE_URL}/mpesa/b2c/v3/paymentrequest").respond(
+            200, json={"ResponseCode": "0"}
+        )
+        client = make_client()
+        try:
+            with pytest.raises(ValidationError, match="Invalid response payload") as exc_info:
+                client.b2c({
+                    "OriginatorConversationID": "600997_Test_32et3241ed8yu",
+                    "CommandID": "SalaryPayment", "Amount": 100,
+                    "PartyA": 600984, "PartyB": 254708374149,
+                    "Remarks": "salary", "QueueTimeOutURL": "https://e.com/to",
+                    "ResultURL": "https://e.com/r",
+                })
+        finally:
+            client.close()
+        err = exc_info.value
+        assert err.raw_response is None
+        assert err.request_id is None  # correlation is attached at the transport layer

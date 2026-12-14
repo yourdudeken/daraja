@@ -51,7 +51,7 @@ B2C_CALLBACK_SUCCESS = {
         "ReferenceData": {
             "ReferenceItem": {
                 "Key": "QueueTimeoutURL",
-                "Value": "https://internalsandbox.safaricom.co.ke/mpesa/b2cresults/v1/submit",
+                "Value": "https://internalsandbox.example.invalid/mpesa/b2cresults/v1/submit",
             }
         },
     }
@@ -99,7 +99,7 @@ ACCOUNT_BALANCE_RESULT = {
         "ReferenceData": {
             "ReferenceItem": {
                 "Key": "QueueTimeoutURL",
-                "Value": "https://internalsandbox.safaricom.co.ke/mpesa/abresults/v1/submit",
+                "Value": "https://internalsandbox.example.invalid/mpesa/abresults/v1/submit",
             }
         },
     }

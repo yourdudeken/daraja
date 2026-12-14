@@ -1,4 +1,7 @@
-from daraja.models import STKCallbackPayload
+import pytest
+from pydantic import ValidationError
+
+from daraja.models import IMSIV2Response, STKCallbackPayload
 
 
 class TestSTKCallbackPayload:
@@ -30,3 +33,21 @@ class TestSTKCallbackPayload:
             },
         })
         assert payload.Body.stkCallback.ResultCode == 1032
+
+
+class TestIMSIV2Response:
+    def test_hashed_imsi_only(self):
+        response = IMSIV2Response.model_validate(
+            {"hashedImsi": "SYNTHETIC_HASHED_IMSI_VALUE"}
+        )
+        assert response.hashedImsi == "SYNTHETIC_HASHED_IMSI_VALUE"
+
+    @pytest.mark.parametrize(
+        "v1_field",
+        ["imsi", "lastSwapDate", "msisdnRegistrationDate"],
+    )
+    def test_rejects_v1_age_and_swap_fields(self, v1_field):
+        with pytest.raises(ValidationError):
+            IMSIV2Response.model_validate(
+                {"hashedImsi": "SYNTHETIC_HASHED_IMSI_VALUE", v1_field: "x"}
+            )

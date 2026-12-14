@@ -71,43 +71,78 @@ export class InMemorySharedTokenCache implements SharedTokenCache {
   }
 }
 
+export interface RedisTokenCacheOptions {
+  /**
+   * Explicit opt-in to continue with the cache disabled when Redis cannot
+   * initialize (FR-25, AC-30). Receives the init error so the caller can emit
+   * a warning. Without this hook an initialized cache that cannot connect
+   * fails fast on first use instead of silently degrading.
+   */
+  onInitError?: (error: Error) => void;
+}
+
 export class RedisTokenCache implements SharedTokenCache {
   private client: import("redis").RedisClientType | null = null;
-  private clientPromise: Promise<import("redis").RedisClientType> | null = null;
+  private readonly clientPromise: Promise<import("redis").RedisClientType | null>;
+  private initError: Error | null = null;
+  private readonly onInitError?: (error: Error) => void;
 
-  constructor(url: string) {
+  constructor(url: string, options: RedisTokenCacheOptions = {}) {
+    this.onInitError = options.onInitError;
     this.clientPromise = this.init(url);
   }
 
-  private async init(url: string): Promise<import("redis").RedisClientType> {
+  private async init(url: string): Promise<import("redis").RedisClientType | null> {
     try {
       const { createClient } = await import("redis");
       const client = createClient({ url }) as import("redis").RedisClientType;
       await client.connect();
       this.client = client;
       return client;
-    } catch {
-      return null as unknown as import("redis").RedisClientType;
+    } catch (error) {
+      this.initError =
+        error instanceof Error ? error : new Error("Redis token cache initialization failed");
+      // An explicit warning hook is the only way to opt out of fail-fast.
+      this.onInitError?.(this.initError);
+      return null;
     }
   }
 
+  /**
+   * Resolve the connected client. Fails fast when initialization failed and the
+   * caller did not opt into cache-disabled continuation; otherwise returns null
+   * so every operation degrades to a cache miss/no-op.
+   */
+  private async connected(): Promise<import("redis").RedisClientType | null> {
+    if (this.client) return this.client;
+    const client = await this.clientPromise;
+    if (client) {
+      this.client = client;
+      return client;
+    }
+    if (!this.onInitError && this.initError) {
+      throw this.initError;
+    }
+    return null;
+  }
+
   async get(key: string): Promise<string | null> {
-    if (!this.client) await this.clientPromise;
-    if (!this.client) return null;
+    const client = await this.connected();
+    if (!client) return null;
     try {
-      return await this.client.get(key);
+      return await client.get(key);
     } catch {
       return null;
     }
   }
 
   async getEntry(key: string): Promise<SharedTokenCacheEntry | null> {
-    if (!this.client) await this.clientPromise;
-    if (!this.client) return null;
+    const client = await this.connected();
+    if (!client) return null;
     try {
-      const token = await this.client.get(key);
+      const token = await client.get(key);
       if (token === null) return null;
-      const ttl = await this.client.ttl(key);
+      const ttl = await client.ttl(key);
       // A non-positive TTL (-1 no expiry, -2 gone, 0 about to expire) says
       // nothing about how long a foreign writer's value stays usable, so do not
       // guess: report a miss and let the caller refetch.
@@ -119,18 +154,18 @@ export class RedisTokenCache implements SharedTokenCache {
   }
 
   async set(key: string, token: string, ttlSec: number): Promise<void> {
-    if (!this.client) await this.clientPromise;
-    if (!this.client) return;
+    const client = await this.connected();
+    if (!client) return;
     try {
-      await this.client.set(key, token, { EX: ttlSec });
+      await client.set(key, token, { EX: ttlSec });
     } catch { /* ignore */ }
   }
 
   async del(key: string): Promise<void> {
-    if (!this.client) await this.clientPromise;
-    if (!this.client) return;
+    const client = await this.connected();
+    if (!client) return;
     try {
-      await this.client.del(key);
+      await client.del(key);
     } catch { /* ignore */ }
   }
 
